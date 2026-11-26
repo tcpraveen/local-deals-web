@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { User } from '@supabase/supabase-js';
 import Link from 'next/link';
@@ -122,9 +122,32 @@ interface ValidatedVoucher {
   discount: string;
 }
 
+interface CustomerReview {
+  id: string;
+  store_name: string;
+  rating: number;
+  sentiment: 'positive' | 'neutral' | 'negative';
+  tags: string[];
+  comment: string | null;
+  created_at: string;
+}
+
+interface SiteFeedback {
+  id: string;
+  category: 'Bug' | 'Feature Request' | 'UI/Experience';
+  rating: number;
+  message: string;
+  language: 'EN' | 'TA';
+  created_at: string;
+}
+
 export default function MerchantPortal() {
   const [user, setUser] = useState<User | null>(null);
   const [myDeals, setMyDeals] = useState<Deal[]>([]);
+  const [customerReviews, setCustomerReviews] = useState<CustomerReview[]>([]);
+  const [siteFeedback, setSiteFeedback] = useState<SiteFeedback[]>([]);
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [insightsError, setInsightsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
@@ -204,6 +227,10 @@ export default function MerchantPortal() {
       if (session?.user) fetchMyDeals(session.user.id);
       else {
         setMyDeals([]);
+        setCustomerReviews([]);
+        setSiteFeedback([]);
+        setInsightsLoading(false);
+        setInsightsError(null);
         setLoading(false);
       }
     });
@@ -365,6 +392,104 @@ export default function MerchantPortal() {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    let active = true;
+    if (!user) return () => { active = false; };
+
+    const loadCustomerInsights = async () => {
+      setInsightsLoading(true);
+      setInsightsError(null);
+      try {
+        const storeNames = [...new Set(
+          myDeals.map((deal) => deal.business.trim()).filter(Boolean)
+        )];
+        let reviews: CustomerReview[] = [];
+
+        if (storeNames.length > 0) {
+          const { data, error } = await withTimeout(
+            supabase
+              .from('reviews')
+              .select('id, store_name, rating, sentiment, tags, comment, created_at')
+              .in('store_name', storeNames)
+              .order('created_at', { ascending: false }),
+            5000
+          );
+          if (error) throw error;
+          reviews = (data ?? []).flatMap((record) => {
+            const sentiment = record.sentiment;
+            if (
+              typeof record.id !== 'string' ||
+              typeof record.store_name !== 'string' ||
+              typeof record.rating !== 'number' ||
+              (sentiment !== 'positive' && sentiment !== 'neutral' && sentiment !== 'negative') ||
+              typeof record.created_at !== 'string'
+            ) {
+              return [];
+            }
+            return [{
+              id: record.id,
+              store_name: record.store_name,
+              rating: record.rating,
+              sentiment,
+              tags: Array.isArray(record.tags)
+                ? record.tags.filter((tag: unknown): tag is string => typeof tag === 'string')
+                : [],
+              comment: typeof record.comment === 'string' ? record.comment : null,
+              created_at: record.created_at,
+            }];
+          });
+        }
+
+        const { data: feedbackData, error: feedbackError } = await withTimeout(
+          supabase
+            .from('feedback')
+            .select('id, category, rating, message, language, created_at')
+            .order('created_at', { ascending: false })
+            .limit(100),
+          5000
+        );
+        if (feedbackError) throw feedbackError;
+        const feedback = (feedbackData ?? []).flatMap((record) => {
+          const category = record.category;
+          const language = record.language;
+          if (
+            typeof record.id !== 'string' ||
+            (category !== 'Bug' && category !== 'Feature Request' && category !== 'UI/Experience') ||
+            typeof record.rating !== 'number' ||
+            typeof record.message !== 'string' ||
+            (language !== 'EN' && language !== 'TA') ||
+            typeof record.created_at !== 'string'
+          ) {
+            return [];
+          }
+          return [{
+            id: record.id,
+            category,
+            rating: record.rating,
+            message: record.message,
+            language,
+            created_at: record.created_at,
+          }];
+        });
+
+        if (active) {
+          setCustomerReviews(reviews);
+          setSiteFeedback(feedback);
+        }
+      } catch (error: unknown) {
+        console.error('Unable to load customer reviews and website feedback:', getErrorMessage(error));
+        if (active) setInsightsError(`Unable to load review and feedback insights: ${getErrorMessage(error)}`);
+      } finally {
+        if (active) setInsightsLoading(false);
+      }
+    };
+
+    void loadCustomerInsights();
+    return () => {
+      active = false;
+    };
+  }, [myDeals, user]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -765,6 +890,26 @@ export default function MerchantPortal() {
     (sum, deal) => sum + (deal.map_clicks ?? deal.views_count ?? 0),
     0
   );
+  const averageShopRating = customerReviews.length
+    ? customerReviews.reduce((sum, review) => sum + review.rating, 0) / customerReviews.length
+    : null;
+  const sentimentCounts = customerReviews.reduce(
+    (counts, review) => {
+      counts[review.sentiment] += 1;
+      return counts;
+    },
+    { positive: 0, neutral: 0, negative: 0 }
+  );
+  const commonReviewTags = useMemo(() => {
+    const tagCounts = new Map<string, number>();
+    customerReviews.forEach((review) => {
+      review.tags.forEach((tag) => tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1));
+    });
+    return [...tagCounts.entries()].sort((first, second) => second[1] - first[1]).slice(0, 5);
+  }, [customerReviews]);
+  const recentReviewComments = customerReviews
+    .filter((review) => review.comment?.trim())
+    .slice(0, 5);
   const printStore = myDeals[0]?.business || '';
   const printStoreUrl = typeof window === 'undefined'
     ? '/'
@@ -1091,6 +1236,121 @@ export default function MerchantPortal() {
             <span className="text-2xl font-black text-indigo-300">{redemptionCount}</span>
           </div>
         </div>
+
+        <section
+          aria-labelledby="customer-insights-title"
+          className="space-y-4 rounded-2xl border border-slate-800 bg-[#0e1626] p-4 shadow-xl sm:p-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <h2 id="customer-insights-title" className="text-sm font-bold text-white sm:text-base">
+                Customer Reviews &amp; Site Feedback
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Customer sentiment for your shops and recent feedback about the website.
+              </p>
+            </div>
+            {insightsLoading && <span className="text-[11px] text-slate-400">Refreshing insights…</span>}
+          </div>
+
+          {insightsError && (
+            <p role="alert" className="break-words rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {insightsError}
+            </p>
+          )}
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
+            <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <span className="block text-[10px] text-slate-400 sm:text-xs">Average Shop Rating</span>
+              <span className="mt-1 block text-xl font-black text-amber-300">
+                {averageShopRating === null ? '—' : `★ ${averageShopRating.toFixed(1)}`}
+              </span>
+            </div>
+            <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <span className="block text-[10px] text-slate-400 sm:text-xs">Total Reviews</span>
+              <span className="mt-1 block text-xl font-black text-white">{customerReviews.length}</span>
+            </div>
+            <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <span className="block text-[10px] text-slate-400 sm:text-xs">Positive / Neutral</span>
+              <span className="mt-1 block text-xl font-black text-emerald-300">
+                {sentimentCounts.positive} / {sentimentCounts.neutral}
+              </span>
+            </div>
+            <div className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <span className="block text-[10px] text-slate-400 sm:text-xs">Negative Reviews</span>
+              <span className="mt-1 block text-xl font-black text-rose-300">{sentimentCounts.negative}</span>
+            </div>
+          </div>
+
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="min-w-0 space-y-4">
+              <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-3 sm:p-4">
+                <h3 className="text-xs font-bold text-white">Most Common Review Tags</h3>
+                {commonReviewTags.length ? (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {commonReviewTags.map(([tag, count]) => (
+                      <span key={tag} className="rounded-full border border-blue-500/20 bg-blue-500/10 px-2.5 py-1 text-[11px] text-blue-200">
+                        {tag} <span className="font-bold">· {count}</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-500">No review tags collected yet.</p>
+                )}
+              </section>
+
+              <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-3 sm:p-4">
+                <h3 className="text-xs font-bold text-white">Recent Customer Comments</h3>
+                <div className="mt-2 space-y-2">
+                  {recentReviewComments.map((review) => (
+                    <article key={review.id} className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <span className="truncate text-[11px] font-semibold text-slate-200">{review.store_name}</span>
+                        <span className="shrink-0 text-[10px] text-amber-300">★ {review.rating}</span>
+                      </div>
+                      <p className="mt-1 break-words text-xs leading-relaxed text-slate-300">{review.comment}</p>
+                      <time className="mt-1 block text-[10px] text-slate-500" dateTime={review.created_at}>
+                        {new Date(review.created_at).toLocaleDateString()}
+                      </time>
+                    </article>
+                  ))}
+                  {!recentReviewComments.length && (
+                    <p className="text-xs text-slate-500">No customer comments yet.</p>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            <section className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/50 p-3 sm:p-4">
+              <h3 className="text-xs font-bold text-white">Recent Website Feedback by Category</h3>
+              <div className="mt-2 space-y-3">
+                {(['Bug', 'Feature Request', 'UI/Experience'] as const).map((category) => {
+                  const items = siteFeedback.filter((item) => item.category === category).slice(0, 3);
+                  return (
+                    <div key={category} className="min-w-0">
+                      <h4 className="text-[11px] font-semibold text-blue-200">{category}</h4>
+                      {items.length ? (
+                        <div className="mt-1.5 space-y-1.5">
+                          {items.map((item) => (
+                            <article key={item.id} className="min-w-0 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                                <span className="shrink-0">★ {item.rating} · {item.language}</span>
+                                <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleDateString()}</time>
+                              </div>
+                              <p className="mt-1 break-words text-xs leading-relaxed text-slate-300">{item.message}</p>
+                            </article>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="mt-1 text-[11px] text-slate-500">No recent items.</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        </section>
 
         {/* Live Deals Section */}
         <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl space-y-4">

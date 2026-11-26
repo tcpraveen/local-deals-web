@@ -203,6 +203,7 @@ export default function StorefrontPage() {
   const [showClaimedVouchers, setShowClaimedVouchers] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
+  const [highlightedDealId, setHighlightedDealId] = useState<string | null>(null);
   const shareToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const engagementCounts = useRef<Record<string, number>>({});
   const viewedDealIds = useRef(new Set<string>());
@@ -584,6 +585,21 @@ export default function StorefrontPage() {
     return () => observer.disconnect();
   }, [discoveryView, filteredDeals, recordDealMetric]);
 
+  useEffect(() => {
+    if (!highlightedDealId || discoveryView !== 'list') return;
+    const list = dealListRef.current;
+    const card = list
+      ? [...list.querySelectorAll<HTMLElement>('[data-deal-id]')].find(
+          (element) => element.dataset.dealId === highlightedDealId
+        )
+      : undefined;
+    if (!card) return;
+
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const timeout = setTimeout(() => setHighlightedDealId(null), 3000);
+    return () => clearTimeout(timeout);
+  }, [discoveryView, filteredDeals, highlightedDealId]);
+
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 selection:bg-blue-600 selection:text-white">
       {showSplash && <SplashScreen onFinish={finishSplash} />}
@@ -870,7 +886,11 @@ export default function StorefrontPage() {
               <article
                 key={deal.id}
                 data-deal-id={String(deal.id)}
-                className="min-w-0 max-w-full overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 flex flex-col justify-between transition hover:border-slate-700/80"
+                className={`min-w-0 max-w-full overflow-hidden rounded-2xl border bg-slate-900 flex flex-col justify-between transition hover:border-slate-700/80 ${
+                  highlightedDealId === String(deal.id)
+                    ? 'border-blue-300 ring-2 ring-blue-400/70 shadow-xl shadow-blue-950/50'
+                    : 'border-slate-800'
+                }`}
               >
                 {deal.image_url ? (
                   <img
@@ -1149,7 +1169,20 @@ export default function StorefrontPage() {
           {translate('Merchant Portal')}
         </Link>
       </footer>
-      <AIAssistant coords={coords} deals={deals} />
+      <AIAssistant
+        coords={coords}
+        deals={deals}
+        language={language}
+        onSelectDeal={(dealId) => {
+          setDiscoveryView('list');
+          setSelectedArea('All');
+          setSelectedCategory('All');
+          setSearchQuery('');
+          setMaxRadius(null);
+          setShowSavedOnly(false);
+          setHighlightedDealId(dealId);
+        }}
+      />
     </main>
   );
 }
