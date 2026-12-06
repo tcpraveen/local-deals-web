@@ -184,6 +184,8 @@ export default function MerchantPortal() {
   const [isValidatingVoucher, setIsValidatingVoucher] = useState(false);
   const [isRedeemingVoucher, setIsRedeemingVoucher] = useState(false);
   const [redemptionCount, setRedemptionCount] = useState(0);
+  const [voucherClaimCount, setVoucherClaimCount] = useState(0);
+  const [voucherClaimsError, setVoucherClaimsError] = useState<string | null>(null);
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
   const scanInProgressRef = useRef(false);
 
@@ -208,6 +210,7 @@ export default function MerchantPortal() {
     store_address: '',
     google_maps_url: '',
     landmark: '',
+    terms: '',
   });
 
   useEffect(() => {
@@ -229,6 +232,8 @@ export default function MerchantPortal() {
         setMyDeals([]);
         setCustomerReviews([]);
         setSiteFeedback([]);
+        setVoucherClaimCount(0);
+        setVoucherClaimsError(null);
         setInsightsLoading(false);
         setInsightsError(null);
         setLoading(false);
@@ -363,6 +368,8 @@ export default function MerchantPortal() {
     const localDeals = readStoredCustomDeals().filter(isDealActive);
     setMyDeals(localDeals);
     setRedemptionCount(0);
+    setVoucherClaimCount(0);
+    setVoucherClaimsError(null);
     setLoading(true);
     try {
       const { data, error } = await withTimeout(
@@ -385,6 +392,21 @@ export default function MerchantPortal() {
       );
       const activeDeals = databaseDeals.length > 0 ? databaseDeals : VERIFIED_REAL_DEALS;
       setMyDeals(mergeMerchantDeals(activeDeals, localDeals));
+      try {
+        const { data: claimCount, error: claimCountError } = await withTimeout(
+          supabase.rpc('get_merchant_claim_count'),
+          4000
+        );
+        if (claimCountError) throw claimCountError;
+        const parsedClaimCount = typeof claimCount === 'string' ? Number(claimCount) : claimCount;
+        if (typeof parsedClaimCount !== 'number' || !Number.isSafeInteger(parsedClaimCount) || parsedClaimCount < 0) {
+          throw new Error('The claim analytics service returned an invalid count.');
+        }
+        setVoucherClaimCount(parsedClaimCount);
+      } catch (error: unknown) {
+        console.error('Unable to fetch merchant voucher claim count:', getErrorMessage(error));
+        setVoucherClaimsError(`Unable to load voucher claims: ${getErrorMessage(error)}`);
+      }
     } catch (err: unknown) {
       console.error('Error fetching merchant deals:', getErrorMessage(err));
       setMyDeals(localDeals);
@@ -763,6 +785,7 @@ export default function MerchantPortal() {
       store_address: formData.store_address || '',
       google_maps_url: formData.google_maps_url || '',
       landmark: formData.landmark || '',
+      terms: formData.terms?.trim() || null,
       lat: formData.lat,
       lng: formData.lng,
       image: formData.image || null,
@@ -1127,6 +1150,7 @@ export default function MerchantPortal() {
                   store_address: '',
                   google_maps_url: '',
                   landmark: '',
+                  terms: '',
                 });
                 setIsModalOpen(true);
               }}
@@ -1217,12 +1241,12 @@ export default function MerchantPortal() {
           </div>
 
           <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1">
-            <span className="text-xs text-slate-400 font-medium">Total Inquiries & Claims</span>
+            <span className="text-xs text-slate-400 font-medium">Total Inquiries</span>
             <div className="text-2xl font-bold text-emerald-400">{totalInquiries}</div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex flex-col gap-1 rounded-2xl border border-slate-800 bg-[#0e1628] p-4">
             <span className="text-xs font-medium text-slate-400">🧭 Total Direction Requests</span>
             <span className="text-2xl font-black text-blue-300">{totalDirectionRequests}</span>
@@ -1230,6 +1254,15 @@ export default function MerchantPortal() {
           <div className="flex flex-col gap-1 rounded-2xl border border-slate-800 bg-[#0e1628] p-4">
             <span className="text-xs font-medium text-slate-400">💬 WhatsApp Leads Generated</span>
             <span className="text-2xl font-black text-emerald-400">{totalInquiries}</span>
+          </div>
+          <div className="flex flex-col gap-1 rounded-2xl border border-slate-800 bg-[#0e1628] p-4">
+            <span className="text-xs font-medium text-slate-400">🎟 Voucher Claims</span>
+            <span className="text-2xl font-black text-indigo-300">{voucherClaimCount}</span>
+            {voucherClaimsError && (
+              <span role="alert" className="break-words text-[10px] text-rose-300">
+                {voucherClaimsError}
+              </span>
+            )}
           </div>
           <div className="flex flex-col gap-1 rounded-2xl border border-slate-800 bg-[#0e1628] p-4">
             <span className="text-xs font-medium text-slate-400">✓ Vouchers Redeemed</span>
@@ -2085,6 +2118,23 @@ export default function MerchantPortal() {
                     value={formData.landmark || ''}
                     onChange={(event) =>
                       setFormData((previous) => ({ ...previous, landmark: event.target.value }))
+                    }
+                    className="w-full rounded-lg border border-slate-800 bg-[#080d16] p-2.5 text-white focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="deal-terms" className="mb-1 block text-slate-400">
+                    Offer Terms (optional)
+                  </label>
+                  <input
+                    id="deal-terms"
+                    type="text"
+                    maxLength={200}
+                    placeholder="e.g. Valid on in-store purchases"
+                    value={formData.terms || ''}
+                    onChange={(event) =>
+                      setFormData((previous) => ({ ...previous, terms: event.target.value }))
                     }
                     className="w-full rounded-lg border border-slate-800 bg-[#080d16] p-2.5 text-white focus:border-blue-500 focus:outline-none"
                   />

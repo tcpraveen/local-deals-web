@@ -17,7 +17,8 @@ import InstallPrompt from "./InstallPrompt";
 import SplashScreen from "./SplashScreen";
 import AIAssistant from "./AIAssistant";
 import DealTimer from "./DealTimer";
-import { Share2 } from "lucide-react";
+import QRCode from "react-qr-code";
+import { Compass, Heart, Phone, Share2, Ticket, X } from "lucide-react";
 import PushNotificationManager from "./components/PushNotificationManager";
 
 const DealMap = dynamic(() => import("./components/DealMap"), {
@@ -80,6 +81,23 @@ function isClaimedVoucher(value: unknown): value is ClaimedVoucher {
 
 const UI_TRANSLATIONS: Record<string, string> = {
   'Claim Voucher': 'வவுச்சரைப் பெறுங்கள்',
+  'View QR Pass': 'QR பாஸைப் பார்க்கவும்',
+  'Explore': 'தேடுக',
+  'Saved': 'சேமித்தவை',
+  'My Vouchers': 'வவுச்சர்கள்',
+  'Show this at the billing counter': 'இதனை பில்லிங் கவுண்டரில் காட்டுங்கள்',
+  'Near': 'அருகில்',
+  'Near Main Bazaar': 'மெயின் பஜாருக்கு அருகில்',
+  'Main Bazaar': 'மெயின் பஜார்',
+  'Anna Nagar': 'அண்ணா நகர்',
+  'Beach Road': 'கடற்கரை சாலை',
+  'Authoor': 'ஆத்தூர்',
+  'North Authoor': 'வடக்கு ஆத்தூர்',
+  'Landmark': 'அருகிலுள்ள அடையாளம்',
+  'Terms': 'விதிமுறைகள்',
+  'Voucher code': 'வவுச்சர் குறியீடு',
+  'Claim to reveal code': 'குறியீட்டைக் காணப் பெறுங்கள்',
+  'Valid on in-store purchases': 'கடையில் வாங்குவதற்கு மட்டும் செல்லுபடியாகும்',
   'Open Exact Turn-by-Turn Navigation': 'நேரடி வழித்தடம் (GPS)',
   'Get Directions': 'வழியைப் பெறுங்கள்',
   'Claim on WhatsApp': 'WhatsApp மூலம் பெறுங்கள்',
@@ -201,6 +219,8 @@ export default function StorefrontPage() {
   const [claimedVouchers, setClaimedVouchers] = useState<ClaimedVoucher[]>([]);
   const [activeVoucher, setActiveVoucher] = useState<{ deal: Deal; code: string } | null>(null);
   const [showClaimedVouchers, setShowClaimedVouchers] = useState(false);
+  const [claimingDealId, setClaimingDealId] = useState<string | null>(null);
+  const claimRequests = useRef(new Set<string>());
   const [storageError, setStorageError] = useState<string | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [highlightedDealId, setHighlightedDealId] = useState<string | null>(null);
@@ -352,6 +372,7 @@ export default function StorefrontPage() {
 
   const handleClaim = async (deal: Deal) => {
     const dealId = String(deal.id);
+    if (claimRequests.current.has(dealId)) return;
     const existingVoucher = claimedVouchers.find((voucher) => voucher.dealId === dealId);
     if (existingVoucher && /^LDH-[A-F0-9]{8}$/.test(existingVoucher.code)) {
       setActiveVoucher({ deal, code: existingVoucher.code });
@@ -364,10 +385,15 @@ export default function StorefrontPage() {
     }
 
     setStorageError(null);
+    claimRequests.current.add(dealId);
+    setClaimingDealId(dealId);
     let uniqueCode: string;
     try {
+      if (!/^\d+$/.test(dealId) || !Number.isSafeInteger(Number(dealId))) {
+        throw new Error('This offer is not connected to a claimable database record.');
+      }
       const { data, error } = await withTimeout(
-        supabase.rpc('claim_voucher', { p_deal_id: dealId }),
+        supabase.rpc('claim_voucher', { p_deal_id: Number(dealId) }),
         4000
       );
       if (error) throw error;
@@ -382,6 +408,8 @@ export default function StorefrontPage() {
           ? `Unable to issue voucher: ${error.message}`
           : 'Unable to issue voucher. Please try again.'
       );
+      claimRequests.current.delete(dealId);
+      setClaimingDealId(null);
       return;
     }
 
@@ -389,8 +417,8 @@ export default function StorefrontPage() {
       dealId,
       code: uniqueCode,
       dealTitle: deal.title,
-      shopName: deal.business,
-      discount: deal.discount,
+      shopName: deal.storeName || deal.business,
+      discount: deal.discountBadge || deal.discount,
     };
     const nextVouchers = claimedVouchers.some((item) => item.dealId === dealId)
       ? claimedVouchers.map((item) => item.dealId === dealId ? voucher : item)
@@ -404,6 +432,8 @@ export default function StorefrontPage() {
       console.error('Unable to save claimed voucher:', error);
       setStorageError('Your voucher could not be saved on this device.');
     }
+    claimRequests.current.delete(dealId);
+    setClaimingDealId(null);
   };
 
   const toggleFavorite = (dealId: Deal['id']) => {
@@ -604,17 +634,18 @@ export default function StorefrontPage() {
     <main className="min-h-screen bg-slate-950 text-slate-100 selection:bg-blue-600 selection:text-white">
       {showSplash && <SplashScreen onFinish={finishSplash} />}
       {/* Header */}
-      <header className="border-b border-slate-800/80 bg-[#090e1c]/95 backdrop-blur-md sticky top-0 z-30 px-3.5 sm:px-8 py-3 transition">
-        <div className="max-w-5xl mx-auto">
-          <div className="flex items-center gap-2">
+      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090e1c]/95 px-3 py-2.5 backdrop-blur-md transition sm:px-8 sm:py-3">
+        <div className="mx-auto max-w-5xl">
+          <div className="flex min-w-0 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 text-sm font-black text-white">
                 L
               </div>
-              <span className="whitespace-nowrap font-black text-base sm:text-lg tracking-tight text-white">
-                Local Deals <span className="text-blue-400">Hub</span>
+              <span className="truncate whitespace-nowrap text-sm font-black tracking-tight text-white sm:text-lg">
+                <span className="sm:hidden">Local Deals</span>
+                <span className="hidden sm:inline">Local Deals <span className="text-blue-400">Hub</span></span>
               </span>
-              <span className="shrink-0 rounded-full border border-blue-700/50 bg-blue-900/40 px-2 py-0.5 text-[10px] font-bold uppercase tracking-widest text-blue-300">
+              <span className="hidden shrink-0 rounded-full border border-blue-700/50 bg-blue-900/40 px-2 py-0.5 text-[10px] font-bold uppercase tracking-widest text-blue-300 sm:inline">
                 {locationStatus === 'gps_active'
                   ? 'Live GPS'
                   : locationStatus === 'manual_selected'
@@ -622,46 +653,47 @@ export default function StorefrontPage() {
                     : 'GPS Needed'}
               </span>
             </div>
-          </div>
-          <p className="mt-1 truncate text-[11px] text-slate-400">
-            {translate('Verified local retail discovery • Thoothukudi & Authoor')}
-          </p>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex shrink-0 items-center gap-2">
+
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
+              <div
+                role="group"
+                aria-label="Select language"
+                className="inline-flex shrink-0 items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[10px] font-bold sm:text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (language !== 'en') toggleLanguage();
+                  }}
+                  aria-pressed={language === 'en'}
+                  className={`rounded-md px-1.5 py-1 transition sm:px-2.5 ${
+                    language === 'en' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  EN
+                </button>
+                <span className="px-0.5 text-slate-600" aria-hidden="true">|</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (language !== 'ta') toggleLanguage();
+                  }}
+                  aria-pressed={language === 'ta'}
+                  className={`rounded-md px-1.5 py-1 transition sm:px-2.5 ${
+                    language === 'ta' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  தமிழ்
+                </button>
+              </div>
               <InstallPrompt />
             </div>
-            <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-            <div
-              role="group"
-              aria-label="Select language"
-              className="inline-flex shrink-0 items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs font-bold"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  if (language !== 'en') toggleLanguage();
-                }}
-                aria-pressed={language === 'en'}
-                className={`rounded-md px-2.5 py-1 transition ${
-                  language === 'en' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                EN
-              </button>
-              <span className="px-0.5 text-slate-600" aria-hidden="true">|</span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (language !== 'ta') toggleLanguage();
-                }}
-                aria-pressed={language === 'ta'}
-                className={`rounded-md px-2.5 py-1 transition ${
-                  language === 'ta' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                தமிழ்
-              </button>
-            </div>
+          </div>
+
+          <p className="mt-1 hidden truncate text-[11px] text-slate-400 sm:block">
+            {translate('Verified local retail discovery • Thoothukudi & Authoor')}
+          </p>
+          <div className="mt-2 hidden items-center justify-end gap-2 md:flex">
             <button
               type="button"
               onClick={() => setShowSavedOnly((savedOnly) => !savedOnly)}
@@ -672,16 +704,15 @@ export default function StorefrontPage() {
                   : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
               }`}
             >
-              ♥ Saved ({favorites.length})
+              ♥ {translate('Saved')} ({favorites.length})
             </button>
             <button
               type="button"
               onClick={() => setShowClaimedVouchers(true)}
               className="whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300 transition hover:bg-slate-800"
             >
-              My Vouchers ({claimedVouchers.length})
+              {translate('My Vouchers')} ({claimedVouchers.length})
             </button>
-            </div>
           </div>
         </div>
       </header>
@@ -724,7 +755,7 @@ export default function StorefrontPage() {
 
       <PushNotificationManager />
 
-      <div className="mx-auto max-w-5xl space-y-4 px-4 py-4 sm:space-y-6 sm:p-6">
+      <div className="mx-auto max-w-5xl space-y-4 px-4 pb-24 pt-4 sm:space-y-6 sm:p-6 sm:pb-24 md:pb-6">
         {isOutOfAreaGps && (
           <p role="status" className="text-center text-xs text-slate-400">
             Showing Thoothukudi &amp; Authoor Partner Deals
@@ -869,6 +900,12 @@ export default function StorefrontPage() {
             const dealPrice = deal.discountPrice ?? deal.deal_price ?? deal.price ?? discountText;
             const vouchersLeft = deal.vouchersLeft ?? deal.vouchers_left;
             const isFavorite = favorites.includes(String(deal.id));
+            const landmark =
+              deal.landmark?.trim() ||
+              (deal.location
+                ? `${translate('Near')} ${translate(deal.location)}`
+                : translate('Near Main Bazaar'));
+            const offerTerms = deal.terms?.trim() || translate('Valid on in-store purchases');
             const storeOpen =
               typeof deal.isOpen === 'boolean'
                 ? deal.isOpen
@@ -962,7 +999,9 @@ export default function StorefrontPage() {
                   {/* Title & Shop Details */}
                   <h2 className="mt-3 break-words text-xl font-black text-white">{businessName}</h2>
                   <p className="mt-0.5 break-words text-xs font-medium text-blue-400">{deal.title}</p>
-                  <p className="mt-2 break-words text-xs leading-relaxed text-slate-400">{deal.address}</p>
+                  {deal.address && (
+                    <p className="mt-2 break-words text-xs leading-relaxed text-slate-400">{deal.address}</p>
+                  )}
                   <div className="mt-3">
                     <DealTimer expiresAt={deal.expires_at} isDemo={deal.is_demo} language={language} />
                   </div>
@@ -1010,29 +1049,28 @@ export default function StorefrontPage() {
                     )}
                   </div>
 
-                  {/* Voucher Claim Box */}
-                  {voucherCode && (
-                    <div className="mt-4 p-3 rounded-xl bg-blue-950/40 border border-blue-600/40 text-center">
-                      <p className="text-[11px] font-semibold text-blue-300">{translate('Your Exclusive Voucher Code')}</p>
-                      <p className="text-lg font-mono font-black text-white tracking-widest mt-0.5">
-                        {voucherCode}
-                      </p>
-                      <p className="text-[10px] text-slate-400 mt-1">{translate('Present this counter-side at checkout')}</p>
+                  <div className="mt-4 rounded-xl border border-blue-600/30 bg-blue-950/30 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 text-[10px] font-semibold text-blue-200">
+                        {translate('Voucher code')}
+                      </span>
+                      <span
+                        aria-label={voucherCode ? 'Voucher code hidden' : 'Voucher code locked'}
+                        className="shrink-0 rounded-md bg-slate-950/80 px-2 py-1 font-mono text-xs font-bold tracking-widest text-slate-300 blur-[3px] select-none"
+                      >
+                        LDH-••••••••
+                      </span>
                     </div>
-                  )}
+                    <p className="mt-1 text-[10px] text-slate-400">{translate('Claim to reveal code')}</p>
+                  </div>
+                  <p className="mt-3 truncate text-[10px] text-slate-400" title={`${translate('Terms')}: ${offerTerms}`}>
+                    <span className="font-semibold text-slate-300">{translate('Terms')}:</span> {offerTerms}
+                  </p>
                 </div>
 
                 {/* Direct Actions */}
-                <div className="mt-6 pt-4 border-t border-slate-800/70 flex flex-col gap-2">
-                  <div className="mb-2 flex items-center justify-between">
-                    <a
-                      href={phoneDigits ? `tel:${phoneDigits}` : undefined}
-                      className="text-xs font-semibold text-slate-400 transition hover:text-white"
-                    >
-                      {translate('Call Shop')}
-                    </a>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col gap-2 border-t border-slate-800/70 px-4 pb-4 pt-3 sm:px-5 sm:pb-5">
+                  <div className="grid min-w-0 grid-cols-2 gap-2">
                     {whatsappNumber && (
                     <a
                       href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(
@@ -1046,6 +1084,25 @@ export default function StorefrontPage() {
                       <span aria-hidden="true">💬</span> {translate('Claim on WhatsApp')}
                     </a>
                     )}
+                    {phoneDigits ? (
+                      <a
+                        href={`tel:${phoneDigits}`}
+                        aria-label={`${translate('Call Shop')} ${businessName}`}
+                        className="flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-950/40 px-2 py-2.5 text-center text-xs font-bold text-blue-200 transition hover:bg-blue-900/60 active:scale-95"
+                      >
+                        <Phone size={15} aria-hidden="true" />
+                        <span className="truncate">{translate('Call Shop')}</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="flex min-w-0 cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2 py-2.5 text-center text-xs font-semibold text-slate-500"
+                      >
+                        <Phone size={15} aria-hidden="true" />
+                        <span className="truncate">{translate('Call Shop')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleShareDeal(deal)}
@@ -1055,24 +1112,34 @@ export default function StorefrontPage() {
                       <Share2 size={15} aria-hidden="true" /> {translate('Share')}
                     </button>
                     <button
+                      type="button"
                       onClick={() => void handleClaim(deal)}
-                      className="flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-600/20 px-2 py-2.5 text-center text-xs font-bold leading-snug text-indigo-200 transition hover:bg-indigo-600/30"
+                      disabled={claimingDealId === String(deal.id)}
+                      className="col-span-2 flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-600/20 px-2 py-2.5 text-center text-xs font-bold leading-snug text-indigo-200 transition hover:bg-indigo-600/30 disabled:cursor-wait disabled:opacity-60"
                     >
-                      {translate('Get QR Pass')}
+                      <Ticket size={15} aria-hidden="true" />
+                      {claimingDealId === String(deal.id)
+                        ? (language === 'ta' ? 'பெறுகிறது…' : 'Claiming…')
+                        : translate(voucherCode ? 'View QR Pass' : 'Claim Voucher')}
                     </button>
                   </div>
 
-                  {/* Exact Turn-by-Turn GPS Navigation */}
-                  <a
-                    href={getDirectionsUrl(deal)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => void recordDealMetric(deal, 'map_clicks')}
-                    className="w-full min-w-0 whitespace-normal break-words px-4 py-2.5 text-center text-xs font-bold tracking-wide text-white transition shadow-lg shadow-blue-600/20 flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500"
-                  >
-                    <span>{translate('Get Directions')}</span>
-                    <span aria-hidden="true">→</span>
-                  </a>
+                  <div className="mt-1 space-y-2">
+                    <p className="break-words text-[11px] leading-relaxed text-slate-400">
+                      <span className="font-semibold text-slate-300">{translate('Landmark')}:</span> {landmark}
+                    </p>
+                    <a
+                      href={getDirectionsUrl(deal)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => void recordDealMetric(deal, 'map_clicks')}
+                      className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2.5 text-center text-xs font-bold tracking-wide text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500"
+                    >
+                      <Compass size={15} aria-hidden="true" />
+                      <span>{translate('Get Directions')}</span>
+                      <span aria-hidden="true">→</span>
+                    </a>
+                  </div>
                 </div>
               </article>
             );
@@ -1081,37 +1148,53 @@ export default function StorefrontPage() {
         )}
       </div>
       {activeVoucher && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/85 p-4 pb-24 backdrop-blur-sm md:pb-4">
           <section
             role="dialog"
             aria-modal="true"
             aria-labelledby="voucher-dialog-title"
-            className="w-full max-w-sm rounded-3xl border border-blue-500/40 bg-[#0e1628] p-6 text-center shadow-2xl"
+            className="relative my-auto w-full max-w-sm rounded-3xl bg-white p-5 text-center text-slate-950 shadow-2xl sm:p-6"
           >
-            <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">Voucher ready</p>
-            <h2 id="voucher-dialog-title" className="mt-2 text-lg font-black text-white">
-              {activeVoucher.deal.business}
-            </h2>
-            <p className="mt-1 text-xs text-slate-400">{activeVoucher.deal.title}</p>
-            <p className="mt-5 rounded-xl border border-blue-500/30 bg-slate-950 px-4 py-4 font-mono text-2xl font-black tracking-[0.2em] text-white">
-              {activeVoucher.code}
-            </p>
-            <div className="mx-auto mt-4 inline-flex rounded-2xl bg-white p-2.5">
-              <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(activeVoucher.code)}`}
-                alt={`QR code for voucher ${activeVoucher.code}`}
-                width={180}
-                height={180}
-                className="h-[180px] w-[180px]"
-              />
-            </div>
-            <p className="mt-3 text-xs text-slate-400">{translate('Present this code at the counter to claim your offer.')}</p>
             <button
               type="button"
               onClick={() => setActiveVoucher(null)}
-              className="mt-5 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-500"
+              aria-label={language === 'ta' ? 'மூடு' : 'Close QR pass'}
+              className="absolute right-3 top-3 rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
             >
-              Done
+              <X size={18} aria-hidden="true" />
+            </button>
+            <p className="text-[11px] font-black uppercase tracking-[0.18em] text-emerald-700">
+              {language === 'ta' ? 'வவுச்சர் தயார்' : 'Voucher ready'}
+            </p>
+            <h2 id="voucher-dialog-title" className="mt-2 break-words pr-6 text-lg font-black">
+              {activeVoucher.deal.storeName || activeVoucher.deal.business}
+            </h2>
+            <p className="mt-1 break-words text-sm font-medium text-slate-600">{activeVoucher.deal.title}</p>
+            <span className="mt-3 inline-flex max-w-full rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-900">
+              {activeVoucher.deal.discountBadge || activeVoucher.deal.discount}
+            </span>
+            <div className="mx-auto mt-4 inline-flex max-w-full rounded-2xl border border-slate-200 bg-white p-2">
+              <QRCode
+                value={activeVoucher.code}
+                size={220}
+                bgColor="#ffffff"
+                fgColor="#000000"
+                level="H"
+                className="h-auto w-full max-w-[220px]"
+              />
+            </div>
+            <p className="mt-3 break-all rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 font-mono text-xl font-black tracking-[0.12em] text-slate-950">
+              {activeVoucher.code}
+            </p>
+            <p className="mt-3 text-xs font-semibold text-slate-600">
+              {translate('Show this at the billing counter')}
+            </p>
+            <button
+              type="button"
+              onClick={() => setActiveVoucher(null)}
+              className="mt-5 w-full rounded-xl bg-slate-950 px-4 py-3 text-sm font-bold text-white transition hover:bg-slate-800"
+            >
+              {language === 'ta' ? 'முடிந்தது' : 'Done'}
             </button>
           </section>
         </div>
@@ -1169,6 +1252,59 @@ export default function StorefrontPage() {
           {translate('Merchant Portal')}
         </Link>
       </footer>
+      <nav
+        aria-label={language === 'ta' ? 'முதன்மை வழிசெலுத்தல்' : 'Main navigation'}
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-700/80 bg-[#090e1c]/[0.98] px-2 pt-2 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(0,0,0,0.3)] backdrop-blur-xl md:hidden"
+      >
+        <div className="mx-auto grid max-w-lg grid-cols-3 gap-1">
+          <button
+            type="button"
+            aria-current={!showSavedOnly ? 'page' : undefined}
+            onClick={() => {
+              setShowSavedOnly(false);
+              setDiscoveryView('list');
+            }}
+            className={`flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold transition ${
+              !showSavedOnly ? 'text-blue-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Compass size={18} aria-hidden="true" />
+            <span>{translate('Explore')}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={showSavedOnly}
+            onClick={() => {
+              setShowSavedOnly(true);
+              setDiscoveryView('list');
+            }}
+            className={`flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold transition ${
+              showSavedOnly ? 'text-rose-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <span className="relative">
+              <Heart size={18} aria-hidden="true" />
+              <span className="absolute -right-2 -top-2 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] leading-4 text-white">
+                {favorites.length}
+              </span>
+            </span>
+            <span>{translate('Saved')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowClaimedVouchers(true)}
+            className="flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold text-slate-400 transition hover:text-white"
+          >
+            <span className="relative">
+              <Ticket size={18} aria-hidden="true" />
+              <span className="absolute -right-2 -top-2 min-w-4 rounded-full bg-blue-500 px-1 text-center text-[9px] leading-4 text-white">
+                {claimedVouchers.length}
+              </span>
+            </span>
+            <span>{translate('My Vouchers')}</span>
+          </button>
+        </div>
+      </nav>
       <AIAssistant
         coords={coords}
         deals={deals}

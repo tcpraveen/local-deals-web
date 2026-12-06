@@ -123,10 +123,11 @@ export default function InstallPrompt() {
       <button
         type="button"
         onClick={handleInstallClick}
-        className="px-2.5 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-bold transition flex items-center gap-1.5 shrink-0"
+        className="flex shrink-0 items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-1.5 text-[10px] font-bold text-emerald-400 transition hover:bg-emerald-500/20 sm:gap-1.5 sm:px-2.5 sm:text-xs"
       >
         <span>📲</span>
-        <span>Install App</span>
+        <span className="sm:hidden">Install</span>
+        <span className="hidden sm:inline">Install App</span>
       </button>
       {showGuide && (
         <div

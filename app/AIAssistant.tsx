@@ -628,7 +628,7 @@ export default function AIAssistant({
         onClick={() => setIsOpen((open) => !open)}
         aria-label={isOpen ? 'Close AI Assistant' : 'Open AI Assistant'}
         aria-expanded={isOpen}
-        className="fixed bottom-6 right-4 z-50 flex items-center gap-2 rounded-full border border-blue-300/30 bg-blue-600 px-4 py-3 text-xs font-bold text-white shadow-2xl shadow-blue-950/70 transition hover:bg-blue-500 active:scale-95 sm:right-6"
+        className="fixed bottom-24 right-4 z-50 flex items-center gap-2 rounded-full border border-blue-300/30 bg-blue-600 px-4 py-3 text-xs font-bold text-white shadow-2xl shadow-blue-950/70 transition hover:bg-blue-500 active:scale-95 sm:bottom-6 sm:right-6"
       >
         <BrandLogo size={22} />
         <span>{isOpen ? 'Close Assistant' : 'AI Assistant'}</span>

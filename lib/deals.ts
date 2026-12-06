@@ -40,6 +40,7 @@ export interface Deal {
   is_featured?: boolean;
   is_verified_merchant?: boolean;
   store_address?: string;
+  terms?: string;
   google_maps_url?: string;
   maps_url?: string;
   location_url?: string;
@@ -199,6 +200,7 @@ export function normalizeDeal(record: Record<string, unknown>): Deal {
     is_verified_merchant:
       typeof record.is_verified_merchant === 'boolean' ? record.is_verified_merchant : undefined,
     store_address: typeof record.store_address === 'string' ? record.store_address : undefined,
+    terms: typeof record.terms === 'string' ? record.terms : undefined,
     google_maps_url:
       (typeof record.google_maps_url === 'string' && record.google_maps_url) ||
       (typeof record.maps_url === 'string' && record.maps_url) ||
