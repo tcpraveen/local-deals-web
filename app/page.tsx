@@ -2,7 +2,25 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import QRCode from "react-qr-code";
+import dynamic from "next/dynamic";
+import { isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
+import {
+  Deal,
+  isVerifiedActiveDeal,
+  LOCATIONS,
+  normalizeDeal,
+  PUBLIC_DEAL_COLUMNS,
+  slugifyStoreName,
+} from "@/lib/deals";
+import { calculateDistance, getUserLocation } from "@/lib/geo";
+import { isStoreOpen } from "@/lib/storeHours";
+import InstallPrompt from "./InstallPrompt";
+import SplashScreen from "./SplashScreen";
+import AIAssistant from "./AIAssistant";
+import DealTimer from "./DealTimer";
+import { Compass, Heart, Phone, Share2, Ticket } from "lucide-react";
+import PushNotificationManager from "./components/PushNotificationManager";
+import DealVoucherActions from "./components/DealVoucherActions";
 
 interface Deal {
   id: string;
@@ -158,9 +176,15 @@ function estimateTravelDuration(distanceKm: number): string {
   return `~${transitMinutes} min drive`;
 }
 
-interface InstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+const FAVORITES_STORAGE_KEY = 'ldh_favs';
+const LANGUAGE_STORAGE_KEY = 'ldh_lang';
+
+interface ClaimedVoucher {
+  dealId: string;
+  code: string;
+  dealTitle: string;
+  shopName: string;
+  discount: string;
 }
 
 export default function LocalDealsApp() {
@@ -178,23 +202,35 @@ export default function LocalDealsApp() {
   const [maxRadius, setMaxRadius] = useState<number | null>(null);
   const [discoveryView, setDiscoveryView] = useState<'list' | 'map'>('list');
   const [favorites, setFavorites] = useState<string[]>([]);
-  const [showSavedOnly, setShowSavedOnly] = useState<boolean>(false);
-  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
-
-  // Voucher modal state
-  const [activeVoucher, setActiveVoucher] = useState<{ deal: Deal; code: string } | null>(null);
-  const [claimedCodes, setClaimedCodes] = useState<Record<string, string>>({});
+  const [showSavedOnly, setShowSavedOnly] = useState(false);
   const [claimedVouchers, setClaimedVouchers] = useState<ClaimedVoucher[]>([]);
-  const [showClaimedVouchers, setShowClaimedVouchers] = useState<boolean>(false);
+  const [showClaimedVouchers, setShowClaimedVouchers] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem("ldh_favs");
-      if (saved) setFavorites(JSON.parse(saved));
-    } catch (error) {
-      console.error("Unable to load saved favorites.", error);
-    }
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const savedFavorites: unknown = JSON.parse(localStorage.getItem(FAVORITES_STORAGE_KEY) || '[]');
+        if (Array.isArray(savedFavorites)) {
+          setFavorites(savedFavorites.filter((favorite): favorite is string => typeof favorite === 'string'));
+        }
+        const savedLanguage = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+        if (savedLanguage === 'en' || savedLanguage === 'ta') setLanguage(savedLanguage);
+        const savedVouchers: unknown = JSON.parse(localStorage.getItem('ldh_claimed_vouchers') || '[]');
+        if (Array.isArray(savedVouchers)) {
+          const vouchers = savedVouchers.filter(isClaimedVoucher);
+          setClaimedVouchers(vouchers);
+        }
+      } catch (error) {
+        console.error('Unable to restore saved storefront preferences:', error);
+        setStorageError('Saved favorites or vouchers could not be loaded from this device.');
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -254,7 +290,7 @@ export default function LocalDealsApp() {
         const { data, error } = await withTimeout(
           supabase
             .from('deals')
-            .select('*')
+            .select(PUBLIC_DEAL_COLUMNS)
             .eq('is_verified_merchant', true)
             .eq('is_active', true)
             .order('created_at', { ascending: false }),
@@ -401,97 +437,19 @@ export default function LocalDealsApp() {
     }
   };
 
-  const handleClaim = async (deal: Deal) => {
-    const dealId = String(deal.id);
-    if (claimRequests.current.has(dealId)) return;
-    const existingVoucher = claimedVouchers.find((voucher) => voucher.dealId === dealId);
-    if (existingVoucher && /^LDH-[A-F0-9]{8}$/.test(existingVoucher.code)) {
-      setActiveVoucher({ deal, code: existingVoucher.code });
-      return;
-    }
-
-    if (!isSupabaseConfigured) {
-      setStorageError('Connect to the voucher service before claiming a voucher.');
-      return;
-    }
-
-    setStorageError(null);
-    claimRequests.current.add(dealId);
-    setClaimingDealId(dealId);
-    let uniqueCode: string;
-    try {
-      if (!/^\d+$/.test(dealId) || !Number.isSafeInteger(Number(dealId))) {
-        throw new Error('This offer is not connected to a claimable database record.');
+  const toggleFavorite = (dealId: Deal['id']) => {
+    const favoriteId = String(dealId);
+    setFavorites((previous) => {
+      const next = previous.includes(favoriteId)
+        ? previous.filter((item) => item !== favoriteId)
+        : [...previous, favoriteId];
+      try {
+        localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(next));
+      } catch (error) {
+        console.error('Unable to save favorite:', error);
+        setStorageError('Your saved favorites could not be updated on this device.');
       }
-      const { data, error } = await withTimeout(
-        supabase.rpc('claim_voucher', { p_deal_id: Number(dealId) }),
-        4000
-      );
-      if (error) throw error;
-      if (typeof data !== 'string' || !/^LDH-[A-F0-9]{8}$/.test(data)) {
-        throw new Error('The voucher service returned an invalid code.');
-      }
-      uniqueCode = data;
-    } catch (error) {
-      console.error('Unable to issue voucher:', error);
-      setStorageError(
-        error instanceof Error
-          ? `Unable to issue voucher: ${error.message}`
-          : 'Unable to issue voucher. Please try again.'
-      );
-      claimRequests.current.delete(dealId);
-      setClaimingDealId(null);
-      return;
-    }
-
-    const voucher: ClaimedVoucher = {
-      dealId,
-      code: uniqueCode,
-      dealTitle: deal.title,
-      shopName: deal.storeName || deal.business,
-      discount: deal.discountBadge || deal.discount,
-    };
-    const nextVouchers = claimedVouchers.some((item) => item.dealId === dealId)
-      ? claimedVouchers.map((item) => item.dealId === dealId ? voucher : item)
-      : [...claimedVouchers, voucher];
-    setClaimedDeals((previous) => ({ ...previous, [dealId]: uniqueCode }));
-    setClaimedVouchers(nextVouchers);
-    setActiveVoucher({ deal, code: uniqueCode });
-    try {
-      localStorage.setItem(CLAIMED_VOUCHERS_STORAGE_KEY, JSON.stringify(nextVouchers));
-    } catch (error) {
-      console.error('Unable to save claimed voucher:', error);
-      setStorageError('Your voucher could not be saved on this device.');
-    }
-    claimRequests.current.delete(dealId);
-    setClaimingDealId(null);
-  };
-
-  const submitReview = () => {
-    setReviewSent(true);
-    setMessages((prev) => [
-      ...prev,
-      {
-        role: "assistant",
-        text: `Thank you! Your ${userRating}-star review has been recorded to help local shoppers in Thoothukudi & Authoor.`,
-      },
-    ]);
-  };
-
-  // Filter deals
-  const filteredDeals = useMemo(() => {
-    return DEALS.filter((d) => {
-      const matchLoc = selectedLocation === "All Outlets" || d.location === selectedLocation;
-      const normalizedSearch = searchQuery.trim().toLowerCase();
-      const matchSearch =
-        normalizedSearch === "" ||
-        [d.title, d.business, d.category, d.location].some((value) => value.toLowerCase().includes(normalizedSearch));
-
-      const dist = coords ? calculateHaversineDistanceKm(coords.lat, coords.lng, d.lat, d.lng) : null;
-      const matchRadius = maxRadius === null || (dist !== null && dist <= maxRadius);
-      const matchSaved = !showSavedOnly || favorites.includes(d.id);
-
-      return matchLoc && matchSearch && matchRadius && matchSaved;
+      return next;
     });
   };
 
@@ -507,10 +465,7 @@ export default function LocalDealsApp() {
   };
 
   const handleShareDeal = async (deal: Deal) => {
-    const url = new URL(
-      `/store/${slugifyStoreName(deal.business)}`,
-      window.location.origin
-    );
+    const url = new URL(`/deal/${deal.id}`, window.location.origin);
     url.searchParams.set('utm_source', 'whatsapp_share');
     url.searchParams.set('utm_medium', 'social');
     url.searchParams.set('deal_id', String(deal.id));
@@ -555,11 +510,12 @@ export default function LocalDealsApp() {
         item.id === deal.id ? { ...item, [metric]: nextValue } : item
       )
     );
-    if (typeof deal.id !== 'number') return;
+    const dealId = String(deal.id);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(dealId)) return;
 
     void withTimeout(
       supabase.rpc('increment_deal_metric', {
-        p_deal_id: deal.id,
+        p_deal_id: dealId,
         p_metric: metric,
       }),
       3000
@@ -881,7 +837,6 @@ export default function LocalDealsApp() {
               : null;
             const eta = distance !== null ? estimateTravelDuration(distance) : null;
             const outletNeighborhood = deal.address || deal.store_address || deal.location || deal.business;
-            const voucherCode = claimedDeals[String(deal.id)];
             const businessName = deal.storeName || deal.business;
             const discountText = deal.discountBadge || deal.discount;
             const dealPrice = deal.discountPrice ?? deal.deal_price ?? deal.price ?? discountText;
@@ -1058,7 +1013,14 @@ export default function LocalDealsApp() {
                   </div>
 
                   {/* Title & Shop Details */}
-                  <h2 className="mt-3 break-words text-xl font-black text-white">{businessName}</h2>
+                  <h2 className="mt-3 break-words text-xl font-black text-white">
+                    <Link
+                      href={`/shop/${slugifyStoreName(businessName)}`}
+                      className="rounded-sm transition hover:text-blue-300 focus-visible:outline-2 focus-visible:outline-blue-400"
+                    >
+                      {businessName}
+                    </Link>
+                  </h2>
                   <p className="mt-0.5 break-words text-xs font-medium text-blue-400">{deal.title}</p>
                   {deal.address && (
                     <p className="mt-2 break-words text-xs leading-relaxed text-slate-400">{deal.address}</p>
@@ -1110,20 +1072,16 @@ export default function LocalDealsApp() {
                     )}
                   </div>
 
-                  <div className="mt-4 rounded-xl border border-blue-600/30 bg-blue-950/30 px-3 py-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="min-w-0 text-[10px] font-semibold text-blue-200">
-                        {translate('Voucher code')}
-                      </span>
-                      <span
-                        aria-label={voucherCode ? 'Voucher code hidden' : 'Voucher code locked'}
-                        className="shrink-0 rounded-md bg-slate-950/80 px-2 py-1 font-mono text-xs font-bold tracking-widest text-slate-300 blur-[3px] select-none"
-                      >
-                        LDH-••••••••
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[10px] text-slate-400">{translate('Claim to reveal code')}</p>
-                  </div>
+                  <DealVoucherActions
+                    deal={deal}
+                    language={language}
+                    onClaimed={(voucher) => {
+                      setClaimedVouchers((previous) => [
+                        ...previous.filter((item) => item.dealId !== voucher.dealId),
+                        voucher,
+                      ]);
+                    }}
+                  />
                   <p className="mt-3 truncate text-[10px] text-slate-400" title={`${translate('Terms')}: ${offerTerms}`}>
                     <span className="font-semibold text-slate-300">{translate('Terms')}:</span> {offerTerms}
                   </p>
@@ -1142,8 +1100,52 @@ export default function LocalDealsApp() {
                       onClick={() => void recordDealMetric(deal, 'whatsapp_clicks')}
                       className="col-span-2 flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-2 py-2.5 text-center text-xs font-bold leading-snug text-emerald-300 transition hover:bg-emerald-900/60 active:scale-95"
                     >
-                      <span>{translate("Open Exact Turn-by-Turn Navigation")}</span>
-                      <span>→</span>
+                      <span aria-hidden="true">💬</span> {translate('Claim on WhatsApp')}
+                    </a>
+                    )}
+                    {phoneDigits ? (
+                      <a
+                        href={`tel:${phoneDigits}`}
+                        aria-label={`${translate('Call Shop')} ${businessName}`}
+                        className="flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-950/40 px-2 py-2.5 text-center text-xs font-bold text-blue-200 transition hover:bg-blue-900/60 active:scale-95"
+                      >
+                        <Phone size={15} aria-hidden="true" />
+                        <span className="truncate">{translate('Call Shop')}</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="flex min-w-0 cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2 py-2.5 text-center text-xs font-semibold text-slate-500"
+                      >
+                        <Phone size={15} aria-hidden="true" />
+                        <span className="truncate">{translate('Call Shop')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleShareDeal(deal)}
+                      aria-label={`${translate('Share')} ${businessName} deal`}
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-2 py-2.5 text-xs font-bold text-slate-300 transition hover:bg-slate-700"
+                    >
+                      <Share2 size={15} aria-hidden="true" /> {translate('Share')}
+                    </button>
+                  </div>
+
+                  <div className="mt-1 space-y-2">
+                    <p className="break-words text-[11px] leading-relaxed text-slate-400">
+                      <span className="font-semibold text-slate-300">{translate('Landmark')}:</span> {landmark}
+                    </p>
+                    <a
+                      href={getDirectionsUrl(deal)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => void recordDealMetric(deal, 'map_clicks')}
+                      className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2.5 text-center text-xs font-bold tracking-wide text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500"
+                    >
+                      <Compass size={15} aria-hidden="true" />
+                      <span>{translate('Get Directions')}</span>
+                      <span aria-hidden="true">→</span>
                     </a>
                   </div>
                 </div>
@@ -1156,74 +1158,7 @@ export default function LocalDealsApp() {
             No matching deals found in this area
           </div>
         )}
-      </main>
-
-      {/* Interactive Voucher Pop-up Modal */}
-      {activeVoucher && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/85 p-4 pb-24 backdrop-blur-sm md:pb-4">
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="voucher-dialog-title"
-            className="relative my-auto w-full max-w-sm rounded-3xl bg-white p-5 text-center text-slate-950 shadow-2xl sm:p-6"
-          >
-            <button
-              type="button"
-              onClick={() => setActiveVoucher(null)}
-              aria-label={language === 'ta' ? 'மூடு' : 'Close QR pass'}
-              className="absolute right-3 top-3 rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-            >
-              <X size={18} aria-hidden="true" />
-            </button>
-            <p className="text-[11px] font-black uppercase tracking-[0.18em] text-emerald-700">
-              {language === 'ta' ? 'வவுச்சர் தயார்' : 'Voucher ready'}
-            </p>
-
-            <div className="flex items-center justify-center rounded-2xl bg-white p-3">
-              <QRCode value={activeVoucher.code} size={144} />
-            </div>
-
-            <div className="flex gap-2">
-              <a
-                href={`https://wa.me/${activeVoucher.deal.phone}?text=${encodeURIComponent(
-                  `Vanakkam! I claimed voucher ${activeVoucher.code} for ${activeVoucher.deal.discount} at${activeVoucher.deal.business}.`
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition"
-              >
-                Send to WhatsApp
-              </a>
-              <a
-                href={`tel:${activeVoucher.deal.phone}`}
-                className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition"
-              >
-                {translate("Call Shop")}
-              </a>
-              <button
-                onClick={() => setActiveVoucher(null)}
-                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition"
-              >
-                Done
-              </button>
-            </div>
-            <p className="mt-3 break-all rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 font-mono text-xl font-black tracking-[0.12em] text-slate-950">
-              {activeVoucher.code}
-            </p>
-            <p className="mt-3 text-xs font-semibold text-slate-600">
-              {translate('Show this at the billing counter')}
-            </p>
-            <button
-              type="button"
-              onClick={() => setActiveVoucher(null)}
-              className="mt-5 w-full rounded-xl bg-slate-950 px-4 py-3 text-sm font-bold text-white transition hover:bg-slate-800"
-            >
-              {language === 'ta' ? 'முடிந்தது' : 'Done'}
-            </button>
-          </section>
-        </div>
-      )}
-
+      </div>
       {showClaimedVouchers && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div
@@ -1293,13 +1228,17 @@ export default function LocalDealsApp() {
               </button>
             </div>
             <div className="mt-4 max-h-[60vh] space-y-3 overflow-y-auto">
-              {claimedVouchers.length ? claimedVouchers.map((voucher) => (
-                <article key={voucher.dealId} className="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
-                  <p className="text-sm font-bold text-white">{voucher.shopName}</p>
-                  <p className="mt-0.5 text-xs text-slate-400">{voucher.dealTitle}</p>
-                  <p className="mt-2 font-mono text-sm font-bold tracking-widest text-blue-300">{voucher.code}</p>
-                </article>
-              )) : (
+              {claimedVouchers.length ? claimedVouchers.map((voucher) => {
+                const voucherDeal = deals.find((deal) => String(deal.id) === voucher.dealId);
+                return (
+                  <article key={voucher.dealId} className="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
+                    <p className="text-sm font-bold text-white">{voucher.shopName}</p>
+                    <p className="mt-0.5 text-xs text-slate-400">{voucher.dealTitle}</p>
+                    <p className="mt-2 font-mono text-sm font-bold tracking-widest text-blue-300">{voucher.code}</p>
+                    {voucherDeal && <DealVoucherActions deal={voucherDeal} language={language} />}
+                  </article>
+                );
+              }) : (
                 <p className="py-8 text-center text-sm text-slate-400">You haven&apos;t claimed any vouchers yet.</p>
               )}
             </div>

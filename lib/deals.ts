@@ -45,6 +45,7 @@ export interface Deal {
   maps_url?: string;
   location_url?: string;
   landmark?: string;
+  counter_pin?: string;
   lat?: number;
   lng?: number;
   rating?: number;
@@ -64,6 +65,12 @@ export interface StorefrontDeal extends Deal {
   lat: number;
   lng: number;
 }
+
+export const PUBLIC_DEAL_COLUMNS =
+  'id,title,business,store_name,logo_url,image,image_url,discount,discount_badge,original_price,deal_price,category,location,area,phone,whatsapp_number,expires_at,opening_time,closing_time,is_open,description,is_featured,is_demo,store_address,google_maps_url,landmark,terms,lat,lng,is_active,is_verified_merchant,created_at,vouchers_left,voucher_limit,views_count,inquiries_count,whatsapp_clicks,map_clicks,shares_count,rating,review_count' as const;
+
+export const MERCHANT_DEAL_COLUMNS =
+  'id,title,business,store_name,logo_url,image,image_url,discount,discount_badge,original_price,deal_price,category,location,area,phone,whatsapp_number,expires_at,opening_time,closing_time,is_open,description,is_featured,is_demo,store_address,google_maps_url,landmark,terms,lat,lng,is_active,is_verified_merchant,created_at,vouchers_left,voucher_limit,views_count,inquiries_count,whatsapp_clicks,map_clicks,shares_count,rating,review_count,user_id' as const;
 
 function demoExpiryInHours(hours: number): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
@@ -209,6 +216,7 @@ export function normalizeDeal(record: Record<string, unknown>): Deal {
     maps_url: typeof record.maps_url === 'string' ? record.maps_url : undefined,
     location_url: typeof record.location_url === 'string' ? record.location_url : undefined,
     landmark: typeof record.landmark === 'string' ? record.landmark : undefined,
+    counter_pin: typeof record.counter_pin === 'string' ? record.counter_pin : undefined,
     lat: typeof record.lat === 'number' ? record.lat : undefined,
     lng: typeof record.lng === 'number' ? record.lng : undefined,
     rating: typeof record.rating === 'number'
