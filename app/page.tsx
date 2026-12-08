@@ -266,7 +266,7 @@ export default function StorefrontPage() {
             .from('deals')
             .select(PUBLIC_DEAL_COLUMNS)
             .eq('is_verified_merchant', true)
-            .eq('is_active', true)
+            .or('is_active.is.null,is_active.eq.true')
             .order('created_at', { ascending: false }),
           3000
         );
@@ -501,11 +501,9 @@ export default function StorefrontPage() {
       : null;
     const hasActiveLocation =
       locationStatus !== 'location_unavailable' && coords !== null;
-    const matchesRadius =
-      maxRadius === null ||
-      !hasActiveLocation ||
-      distance === null ||
-      distance <= maxRadius;
+    const matchesRadius = maxRadius === null
+      ? true
+      : !hasActiveLocation || distance === null || distance <= maxRadius;
     return matchesArea && matchesSearch && matchesSaved && matchesCategory && matchesRadius;
     });
   }, [deals, isOutOfAreaGps, outOfAreaDeals, selectedArea, searchQuery, showSavedOnly, favorites, selectedCategory, coords, maxRadius, locationStatus]);
