@@ -264,7 +264,7 @@ export default function StorefrontPage() {
         const { data, error } = await withTimeout(
           supabase
             .from('deals')
-            .select(PUBLIC_DEAL_COLUMNS)
+            .select('*')
             .eq('is_verified_merchant', true)
             .or('is_active.is.null,is_active.eq.true')
             .order('created_at', { ascending: false }),
