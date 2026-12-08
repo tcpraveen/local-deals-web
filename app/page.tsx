@@ -2,37 +2,144 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import dynamic from "next/dynamic";
-import { isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
-import {
-  Deal,
-  isVerifiedActiveDeal,
-  LOCATIONS,
-  normalizeDeal,
-  slugifyStoreName,
-} from "@/lib/deals";
-import { calculateDistance, getUserLocation } from "@/lib/geo";
-import { isStoreOpen } from "@/lib/storeHours";
-import InstallPrompt from "./InstallPrompt";
-import SplashScreen from "./SplashScreen";
-import AIAssistant from "./AIAssistant";
-import DealTimer from "./DealTimer";
 import QRCode from "react-qr-code";
-import { Compass, Heart, Phone, Share2, Ticket, X } from "lucide-react";
-import PushNotificationManager from "./components/PushNotificationManager";
 
-const DealMap = dynamic(() => import("./components/DealMap"), {
-  ssr: false,
-  loading: () => (
-    <div className="flex h-[460px] items-center justify-center rounded-2xl border border-slate-800 bg-slate-900 text-sm text-slate-400 sm:h-[560px]">
-      Loading deal map...
-    </div>
-  ),
-});
+interface Deal {
+  id: string;
+  business: string;
+  category: string;
+  title: string;
+  address: string;
+  location: string;
+  lat: number;
+  lng: number;
+  price: number;
+  originalPrice: number;
+  discount: string;
+  vouchersCount: number;
+  phone: string;
+  rating: number;
+  reviewsCount: number;
+  openTime: string; // "09:00"
+  closeTime: string; // "21:30"
+}
 
-function getDirectionsUrl(deal: Deal): string {
-  if (typeof deal.lat === 'number' && typeof deal.lng === 'number') {
-    return `https://www.google.com/maps/dir/?api=1&destination=${deal.lat},${deal.lng}&destination_place_id=&travelmode=driving`;
+const DEALS: Deal[] = [
+  {
+    id: "vrc-authoor",
+    business: "VRC Electronics",
+    category: "Home Appliances & Electronics",
+    title: "Flat 25% Off All Inverters, Batteries & Smart Home Tech",
+    address: "9/9, N Car St, Authoor, Tamil Nadu 628151",
+    location: "Authoor",
+    lat: 8.62325,
+    lng: 78.06992,
+    price: 999,
+    originalPrice: 1499,
+    discount: "25% OFF",
+    vouchersCount: 12,
+    phone: "919443123456",
+    rating: 4.9,
+    reviewsCount: 38,
+    openTime: "09:00",
+    closeTime: "21:30",
+  },
+  {
+    id: "mj-traders",
+    business: "MJ Traders",
+    category: "Household Goods & Kitchenware",
+    title: "Up to 30% Off Commercial Cookware & Brass Essentials",
+    address: "24a/1, Thanthi Office Road, beside VOC Market, New Colony, Thoothukudi",
+    location: "Old Market",
+    lat: 8.80327,
+    lng: 78.15135,
+    price: 499,
+    originalPrice: 799,
+    discount: "30% OFF",
+    vouchersCount: 9,
+    phone: "919842123456",
+    rating: 4.8,
+    reviewsCount: 54,
+    openTime: "08:30",
+    closeTime: "22:00",
+  },
+];
+
+const LOCATIONS = ["All Outlets", "Authoor", "Old Market", "Main Bazaar", "Anna Nagar", "Beach Road", "Millerpuram"];
+
+const UI_TRANSLATIONS: Record<string, string> = {
+  "Claim Voucher": "வவுச்சரைப் பெறுங்கள்",
+  "Open Exact Turn-by-Turn Navigation": "நேரடி வழித்தடம் (GPS)",
+  "Calculated Distance": "தொலைவு",
+  "Estimated Transit": "பயண நேரம்",
+  "Call Shop": "அழைக்கவும்",
+  "Merchant Portal": "வியாபாரி பக்கம்",
+  "Verified local retail discovery": "சரிபார்க்கப்பட்ட உள்ளூர் சலுகைகள்",
+};
+
+interface ClaimedVoucher {
+  dealId: string;
+  code: string;
+  dealTitle: string;
+  shopName: string;
+  discount: string;
+}
+
+function isClaimedVoucher(value: unknown): value is ClaimedVoucher {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    "dealId" in value &&
+    typeof value.dealId === "string" &&
+    "code" in value &&
+    typeof value.code === "string" &&
+    "dealTitle" in value &&
+    typeof value.dealTitle === "string" &&
+    "shopName" in value &&
+    typeof value.shopName === "string" &&
+    "discount" in value &&
+    typeof value.discount === "string"
+  );
+}
+
+function calculateHaversineDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+function estimateTransit(distanceKm: number): { drive: string; walk: string } {
+  if (distanceKm < 0.2) return { drive: "< 1 min", walk: "< 2 min" };
+  const driveMinutes = Math.max(1, Math.round((distanceKm / 32) * 60));
+  const walkMinutes = Math.max(2, Math.round((distanceKm / 4.8) * 60));
+
+  const drive = driveMinutes < 60 ? `~${driveMinutes} min drive` : `~${Math.floor(driveMinutes / 60)}h ${driveMinutes % 60}m drive`;
+  const walk = walkMinutes < 60 ? `~${walkMinutes} min walk` : `~${Math.floor(walkMinutes / 60)}h walk`;
+
+  return { drive, walk };
+}
+
+function getStoreStatus(openStr: string, closeStr: string): { status: "open" | "closed" | "closing_soon"; text: string } {
+  const now = new Date();
+  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+
+  const [oH, oM] = openStr.split(":").map(Number);
+  const [cH, cM] = closeStr.split(":").map(Number);
+  const openMinutes = oH * 60 + oM;
+  const closeMinutes = cH * 60 + cM;
+
+  if (currentMinutes >= openMinutes && currentMinutes <= closeMinutes) {
+    if (closeMinutes - currentMinutes <= 30) {
+      return { status: "closing_soon", text: "Closing Soon" };
+    }
+    return { status: "open", text: "Open Now" };
   }
 
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
@@ -51,156 +158,13 @@ function estimateTravelDuration(distanceKm: number): string {
   return `~${transitMinutes} min drive`;
 }
 
-const FAVORITES_STORAGE_KEY = 'ldh_favs';
-const CLAIMED_VOUCHERS_STORAGE_KEY = 'ldh_claimed_vouchers';
-const LANGUAGE_STORAGE_KEY = 'ldh_lang';
-
-interface ClaimedVoucher {
-  dealId: string;
-  code: string;
-  dealTitle: string;
-  shopName: string;
-  discount: string;
+interface InstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
-function isClaimedVoucher(value: unknown): value is ClaimedVoucher {
-  if (typeof value !== 'object' || value === null) return false;
-  return (
-    'dealId' in value &&
-    typeof value.dealId === 'string' &&
-    'code' in value &&
-    typeof value.code === 'string' &&
-    'dealTitle' in value &&
-    typeof value.dealTitle === 'string' &&
-    'shopName' in value &&
-    typeof value.shopName === 'string' &&
-    'discount' in value &&
-    typeof value.discount === 'string'
-  );
-}
-
-const UI_TRANSLATIONS: Record<string, string> = {
-  'Claim Voucher': 'வவுச்சரைப் பெறுங்கள்',
-  'View QR Pass': 'QR பாஸைப் பார்க்கவும்',
-  'Explore': 'தேடுக',
-  'Saved': 'சேமித்தவை',
-  'My Vouchers': 'வவுச்சர்கள்',
-  'Show this at the billing counter': 'இதனை பில்லிங் கவுண்டரில் காட்டுங்கள்',
-  'Near': 'அருகில்',
-  'Near Main Bazaar': 'மெயின் பஜாருக்கு அருகில்',
-  'Main Bazaar': 'மெயின் பஜார்',
-  'Anna Nagar': 'அண்ணா நகர்',
-  'Beach Road': 'கடற்கரை சாலை',
-  'Authoor': 'ஆத்தூர்',
-  'North Authoor': 'வடக்கு ஆத்தூர்',
-  'Landmark': 'அருகிலுள்ள அடையாளம்',
-  'Terms': 'விதிமுறைகள்',
-  'Voucher code': 'வவுச்சர் குறியீடு',
-  'Claim to reveal code': 'குறியீட்டைக் காணப் பெறுங்கள்',
-  'Valid on in-store purchases': 'கடையில் வாங்குவதற்கு மட்டும் செல்லுபடியாகும்',
-  'Open Exact Turn-by-Turn Navigation': 'நேரடி வழித்தடம் (GPS)',
-  'Get Directions': 'வழியைப் பெறுங்கள்',
-  'Claim on WhatsApp': 'WhatsApp மூலம் பெறுங்கள்',
-  'Get QR Pass': 'QR பாஸ் பெறுங்கள்',
-  Share: 'பகிர்',
-  'Link Copied!': 'இணைப்பு நகலெடுக்கப்பட்டது!',
-  'Verified Local Partner': 'சரிபார்க்கப்பட்ட உள்ளூர் வணிகர்',
-  Trending: 'பிரபலமானது',
-  'Calculated Distance': 'தொலைவு',
-  'Estimated Transit': 'பயண நேரம்',
-  'Call Shop': 'அழைக்கவும்',
-  'Merchant Portal': 'வியாபாரி பக்கம்',
-  'Open Now': 'இப்போது திறந்திருக்கும்',
-  Closed: 'மூடப்பட்டுள்ளது',
-  New: 'புதியது',
-  'km away': 'கி.மீ. தொலைவில்',
-  'vouchers left': 'வவுச்சர்கள் மீதம்',
-  'Your Exclusive Voucher Code': 'உங்களுக்கான பிரத்யேக வவுச்சர் குறியீடு',
-  'Present this counter-side at checkout': 'கட்டணம் செலுத்தும்போது இந்த குறியீட்டைக் காட்டுங்கள்',
-  'Present this code at the counter to claim your offer.': 'சலுகையைப் பெற கடையில் இந்த குறியீட்டைக் காட்டுங்கள்.',
-  'Enable GPS for ETA': 'தூரம் மற்றும் நேரத்தைக் காண GPS இயக்கவும்',
-  'Local outlet': 'அருகிலுள்ள கடை',
-  'Verified local retail discovery': 'சரிபார்க்கப்பட்ட உள்ளூர் சலுகைகள்',
-  'Verified local retail discovery • Thoothukudi & Authoor': 'தூத்துக்குடி மற்றும் ஆத்தூரின் சரிபார்க்கப்பட்ட உள்ளூர் சலுகைகள்',
-  'Search deals, products, or stores...': 'சலுகைகள், பொருட்கள் அல்லது கடைகளைத் தேடுங்கள்...',
-  Radius: 'தூரம்:',
-  All: 'அனைத்தும்',
-  'Within 2 km': '2 கி.மீ.க்குள்',
-  'Within 5 km': '5 கி.மீ.க்குள்',
-  'Within 10 km': '10 கி.மீ.க்குள்',
-  'Food & Dining': 'உணவு & உணவகம்',
-  'Fashion & Textiles': 'ஆடை & ஜவுளி',
-  Electronics: 'மின்னணுவியல்',
-  'Photography & Studios': 'புகைப்படம் & ஸ்டுடியோ',
-  Groceries: 'மளிகை',
-  'All Outlets': 'அனைத்து கடைகள்',
-};
-
-const DEAL_CATEGORIES = [
-  'All',
-  'Food & Dining',
-  'Fashion & Textiles',
-  'Electronics',
-  'Photography & Studios',
-  'Groceries',
-] as const;
-
-const CATEGORY_KEYWORDS: Record<(typeof DEAL_CATEGORIES)[number], string[]> = {
-  All: [],
-  'Food & Dining': ['food', 'dining', 'restaurant', 'cafe'],
-  'Fashion & Textiles': ['fashion', 'textile', 'clothing', 'apparel'],
-  Electronics: ['electronic', 'electrical', 'inverter', 'appliance'],
-  'Photography & Studios': ['photography', 'photographer', 'photo', 'studio'],
-  Groceries: ['grocery', 'groceries', 'supermarket', 'provision'],
-};
-
-function matchesDealCategory(deal: Deal, selectedCategory: (typeof DEAL_CATEGORIES)[number]): boolean {
-  if (selectedCategory === 'All') return true;
-  const searchableText = [deal.category, deal.title, deal.business]
-    .filter(Boolean)
-    .join(' ')
-    .toLocaleLowerCase();
-  return CATEGORY_KEYWORDS[selectedCategory].some((keyword) => searchableText.includes(keyword));
-}
-
-async function withTimeout<T>(operation: PromiseLike<T>, timeoutMs: number): Promise<T> {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error('Supabase timeout')), timeoutMs);
-  });
-
-  try {
-    return await Promise.race([Promise.resolve(operation), timeoutPromise]);
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-  }
-}
-
-function getDealCreatedAt(deal: Deal): number {
-  const createdAt = deal.created_at ? Date.parse(deal.created_at) : Number.NaN;
-  if (Number.isFinite(createdAt)) return createdAt;
-  const localIdTimestamp = String(deal.id).match(/^local-(\d+)$/);
-  return localIdTimestamp ? Number(localIdTimestamp[1]) : 0;
-}
-
-function mapSupabaseDeal(record: Record<string, unknown>): Deal {
-  return normalizeDeal({
-    ...record,
-    storeName: record.store_name,
-    discountBadge: record.discount_badge,
-    discountPrice: record.discount_price,
-    originalPrice: record.original_price,
-    vouchersLeft: record.vouchers_left,
-    whatsappNumber: record.whatsapp_number,
-    isOpen: record.is_open,
-  });
-}
-
-export default function StorefrontPage() {
-  const [language, setLanguage] = useState<'en' | 'ta'>('en');
-  const [showSplash, setShowSplash] = useState(true);
-  const [deals, setDeals] = useState<Deal[]>([]);
-  const [dealsLoading, setDealsLoading] = useState(true);
+export default function LocalDealsApp() {
+  const [language, setLanguage] = useState<"en" | "ta">("en");
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locationStatus, setLocationStatus] = useState<
     'gps_active' | 'manual_selected' | 'location_unavailable'
@@ -214,50 +178,71 @@ export default function StorefrontPage() {
   const [maxRadius, setMaxRadius] = useState<number | null>(null);
   const [discoveryView, setDiscoveryView] = useState<'list' | 'map'>('list');
   const [favorites, setFavorites] = useState<string[]>([]);
-  const [showSavedOnly, setShowSavedOnly] = useState(false);
-  const [claimedDeals, setClaimedDeals] = useState<Record<string, string>>({});
-  const [claimedVouchers, setClaimedVouchers] = useState<ClaimedVoucher[]>([]);
+  const [showSavedOnly, setShowSavedOnly] = useState<boolean>(false);
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+
+  // Voucher modal state
   const [activeVoucher, setActiveVoucher] = useState<{ deal: Deal; code: string } | null>(null);
-  const [showClaimedVouchers, setShowClaimedVouchers] = useState(false);
-  const [claimingDealId, setClaimingDealId] = useState<string | null>(null);
-  const claimRequests = useRef(new Set<string>());
+  const [claimedCodes, setClaimedCodes] = useState<Record<string, string>>({});
+  const [claimedVouchers, setClaimedVouchers] = useState<ClaimedVoucher[]>([]);
+  const [showClaimedVouchers, setShowClaimedVouchers] = useState<boolean>(false);
   const [storageError, setStorageError] = useState<string | null>(null);
-  const [shareToast, setShareToast] = useState<string | null>(null);
-  const [highlightedDealId, setHighlightedDealId] = useState<string | null>(null);
-  const shareToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const engagementCounts = useRef<Record<string, number>>({});
-  const viewedDealIds = useRef(new Set<string>());
-  const dealListRef = useRef<HTMLElement | null>(null);
-  const finishSplash = useCallback(() => setShowSplash(false), []);
-  const translate = (text: string) => language === 'ta' ? UI_TRANSLATIONS[text] || text : text;
 
   useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      try {
-        const savedFavorites: unknown = JSON.parse(localStorage.getItem(FAVORITES_STORAGE_KEY) || '[]');
-        if (Array.isArray(savedFavorites)) {
-          setFavorites(savedFavorites.filter((favorite): favorite is string => typeof favorite === 'string'));
-        }
-        const savedLanguage = localStorage.getItem(LANGUAGE_STORAGE_KEY);
-        if (savedLanguage === 'en' || savedLanguage === 'ta') setLanguage(savedLanguage);
-        const savedVouchers: unknown = JSON.parse(localStorage.getItem(CLAIMED_VOUCHERS_STORAGE_KEY) || '[]');
-        if (Array.isArray(savedVouchers)) {
-          const vouchers = savedVouchers.filter(isClaimedVoucher);
-          setClaimedVouchers(vouchers);
-          setClaimedDeals(Object.fromEntries(vouchers.map((voucher) => [voucher.dealId, voucher.code])));
-        }
-      } catch (error) {
-        console.error('Unable to restore saved storefront preferences:', error);
-        setStorageError('Saved favorites or vouchers could not be loaded from this device.');
-      }
-    });
-    return () => {
-      active = false;
-    };
+    try {
+      const saved = localStorage.getItem("ldh_favs");
+      if (saved) setFavorites(JSON.parse(saved));
+    } catch (error) {
+      console.error("Unable to load saved favorites.", error);
+    }
   }, []);
 
+  useEffect(() => {
+    try {
+      const savedLanguage = localStorage.getItem("ldh_lang");
+      if (savedLanguage === "en" || savedLanguage === "ta") setLanguage(savedLanguage);
+
+      const savedVouchers = localStorage.getItem("ldh_claimed_vouchers");
+      if (savedVouchers) {
+        const parsed: unknown = JSON.parse(savedVouchers);
+        if (!Array.isArray(parsed)) throw new Error("Saved vouchers must be an array.");
+        const vouchers = parsed.filter(isClaimedVoucher);
+        setClaimedVouchers(vouchers);
+        setClaimedCodes(Object.fromEntries(vouchers.map((voucher) => [voucher.dealId, voucher.code])));
+      }
+    } catch (error) {
+      console.error("Unable to load saved language or vouchers.", error);
+      setStorageError("Saved language or vouchers could not be loaded from this device.");
+    }
+  }, []);
+
+  const translate = (text: string) => (language === "ta" ? UI_TRANSLATIONS[text] ?? text : text);
+
+  const toggleLanguage = () => {
+    const nextLanguage = language === "en" ? "ta" : "en";
+    setLanguage(nextLanguage);
+    try {
+      localStorage.setItem("ldh_lang", nextLanguage);
+    } catch (error) {
+      console.error("Unable to save language preference.", error);
+      setStorageError("Your language preference could not be saved on this device.");
+    }
+  };
+
+  const toggleFavorite = (id: string) => {
+    setFavorites((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
+      try {
+        localStorage.setItem("ldh_favs", JSON.stringify(next));
+      } catch (error) {
+        console.error("Unable to save favorite.", error);
+        setStorageError("Your saved favorites could not be updated on this device.");
+      }
+      return next;
+    });
+  };
+
+  // Watch GPS Position
   useEffect(() => {
     const loadDeals = async () => {
       try {
@@ -335,14 +320,60 @@ export default function StorefrontPage() {
     return () => navigator.geolocation.clearWatch(watchId);
   }, []);
 
-  const selectTown = (town: 'Authoor' | 'Thoothukudi') => {
-    const townCoordinates = town === 'Authoor'
-      ? { lat: 8.6256, lng: 78.0772 }
-      : { lat: 8.7642, lng: 78.1348 };
-    locationStatusRef.current = 'manual_selected';
-    setCoords(townCoordinates);
-    setLocationStatus('manual_selected');
-    setLocationError(null);
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as InstallPromptEvent);
+    };
+    const handleAppInstalled = () => setInstallPrompt(null);
+
+    window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+    window.addEventListener("appinstalled", handleAppInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", handleAppInstalled);
+    };
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) {
+      window.alert("To install this app, open your browser menu and choose “Install app” or “Add to Home Screen”.");
+      return;
+    }
+
+    try {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+      setInstallPrompt(null);
+    } catch (error) {
+      console.error("Unable to open the app installation prompt.", error);
+      window.alert("The app installation prompt could not be opened. Try installing it from your browser menu.");
+    }
+  };
+
+  const handleClaim = (deal: Deal) => {
+    const existingVoucher = claimedVouchers.find((voucher) => voucher.dealId === deal.id);
+    const code = existingVoucher?.code ?? claimedCodes[deal.id] ?? `LDH-${Math.floor(1000 + Math.random() * 9000)}`;
+    const voucher: ClaimedVoucher = {
+      dealId: deal.id,
+      code,
+      dealTitle: deal.title,
+      shopName: deal.business,
+      discount: deal.discount,
+    };
+    const nextVouchers = existingVoucher
+      ? claimedVouchers.map((item) => (item.dealId === deal.id ? voucher : item))
+      : [...claimedVouchers, voucher];
+
+    setClaimedCodes((prev) => ({ ...prev, [deal.id]: code }));
+    setClaimedVouchers(nextVouchers);
+    try {
+      localStorage.setItem("ldh_claimed_vouchers", JSON.stringify(nextVouchers));
+    } catch (error) {
+      console.error("Unable to save claimed voucher.", error);
+      setStorageError("Your voucher could not be saved on this device.");
+    }
+    setActiveVoucher({ deal, code });
   };
 
   const retryGps = async () => {
@@ -436,19 +467,31 @@ export default function StorefrontPage() {
     setClaimingDealId(null);
   };
 
-  const toggleFavorite = (dealId: Deal['id']) => {
-    const favoriteId = String(dealId);
-    setFavorites((previous) => {
-      const next = previous.includes(favoriteId)
-        ? previous.filter((item) => item !== favoriteId)
-        : [...previous, favoriteId];
-      try {
-        localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(next));
-      } catch (error) {
-        console.error('Unable to save favorite:', error);
-        setStorageError('Your saved favorites could not be updated on this device.');
-      }
-      return next;
+  const submitReview = () => {
+    setReviewSent(true);
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: "assistant",
+        text: `Thank you! Your ${userRating}-star review has been recorded to help local shoppers in Thoothukudi & Authoor.`,
+      },
+    ]);
+  };
+
+  // Filter deals
+  const filteredDeals = useMemo(() => {
+    return DEALS.filter((d) => {
+      const matchLoc = selectedLocation === "All Outlets" || d.location === selectedLocation;
+      const normalizedSearch = searchQuery.trim().toLowerCase();
+      const matchSearch =
+        normalizedSearch === "" ||
+        [d.title, d.business, d.category, d.location].some((value) => value.toLowerCase().includes(normalizedSearch));
+
+      const dist = coords ? calculateHaversineDistanceKm(coords.lat, coords.lng, d.lat, d.lng) : null;
+      const matchRadius = maxRadius === null || (dist !== null && dist <= maxRadius);
+      const matchSaved = !showSavedOnly || favorites.includes(d.id);
+
+      return matchLoc && matchSearch && matchRadius && matchSaved;
     });
   };
 
@@ -631,69 +674,52 @@ export default function StorefrontPage() {
   }, [discoveryView, filteredDeals, highlightedDealId]);
 
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 selection:bg-blue-600 selection:text-white">
-      {showSplash && <SplashScreen onFinish={finishSplash} />}
-      {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090e1c]/95 px-3 py-2.5 backdrop-blur-md transition sm:px-8 sm:py-3">
-        <div className="mx-auto max-w-5xl">
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 text-sm font-black text-white">
-                L
-              </div>
-              <span className="truncate whitespace-nowrap text-sm font-black tracking-tight text-white sm:text-lg">
-                <span className="sm:hidden">Local Deals</span>
-                <span className="hidden sm:inline">Local Deals <span className="text-blue-400">Hub</span></span>
-              </span>
-              <span className="hidden shrink-0 rounded-full border border-blue-700/50 bg-blue-900/40 px-2 py-0.5 text-[10px] font-bold uppercase tracking-widest text-blue-300 sm:inline">
-                {locationStatus === 'gps_active'
-                  ? 'Live GPS'
-                  : locationStatus === 'manual_selected'
-                    ? 'Town Selected'
-                    : 'GPS Needed'}
-              </span>
+    <div className="min-h-screen bg-[#070b14] text-slate-100 font-sans selection:bg-blue-600 selection:text-white">
+      {/* Top Navbar */}
+      <header className="border-b border-slate-800/80 bg-[#090e1c]/80 backdrop-blur-md sticky top-0 z-30 px-4 sm:px-8 py-3.5 transition">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-3">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white shadow-md shadow-blue-500/20">
+              L
             </div>
-
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-              <div
-                role="group"
-                aria-label="Select language"
-                className="inline-flex shrink-0 items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[10px] font-bold sm:text-xs"
-              >
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-lg tracking-tight text-white">Local Deals Hub</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider bg-blue-500/10 text-blue-400 border border-blue-500/20 px-2 py-0.5 rounded-full">
+                  Live GPS
+                </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (language !== 'en') toggleLanguage();
-                  }}
-                  aria-pressed={language === 'en'}
-                  className={`rounded-md px-1.5 py-1 transition sm:px-2.5 ${
-                    language === 'en' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
+                  onClick={toggleLanguage}
+                  aria-label={`Switch language to ${language === "en" ? "Tamil" : "English"}`}
+                  className="whitespace-nowrap text-[10px] font-bold bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white px-2 py-1 rounded-full transition"
                 >
-                  EN
-                </button>
-                <span className="px-0.5 text-slate-600" aria-hidden="true">|</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (language !== 'ta') toggleLanguage();
-                  }}
-                  aria-pressed={language === 'ta'}
-                  className={`rounded-md px-1.5 py-1 transition sm:px-2.5 ${
-                    language === 'ta' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  தமிழ்
+                  EN | தமிழ்
                 </button>
               </div>
-              <InstallPrompt />
+              <p className="text-[11px] text-slate-400 mt-1">
+                {translate("Verified local retail discovery")} • Thoothukudi & Authoor
+              </p>
             </div>
           </div>
 
-          <p className="mt-1 hidden truncate text-[11px] text-slate-400 sm:block">
-            {translate('Verified local retail discovery • Thoothukudi & Authoor')}
-          </p>
-          <div className="mt-2 hidden items-center justify-end gap-2 md:flex">
+          <div className="ml-auto flex items-center gap-1.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={handleInstallApp}
+              className="whitespace-nowrap text-[10px] sm:text-xs font-semibold px-2.5 sm:px-3 py-2 rounded-xl border border-blue-500/30 bg-blue-500/10 text-blue-300 hover:bg-blue-500/20 transition"
+            >
+              📲 Install App
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowClaimedVouchers(true)}
+              aria-label={`My Deals (${claimedVouchers.length})`}
+              className="text-xs font-semibold px-2.5 sm:px-3 py-2 rounded-xl border border-slate-700/80 bg-slate-900 text-slate-300 hover:bg-slate-800 transition whitespace-nowrap"
+            >
+              <span className="sm:hidden">🎟️</span>
+              <span className="hidden sm:inline">🎟️ My Deals</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowSavedOnly((savedOnly) => !savedOnly)}
@@ -711,97 +737,58 @@ export default function StorefrontPage() {
               onClick={() => setShowClaimedVouchers(true)}
               className="whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300 transition hover:bg-slate-800"
             >
-              {translate('My Vouchers')} ({claimedVouchers.length})
-            </button>
+              {translate("Merchant Portal")}
+            </Link>
           </div>
         </div>
       </header>
 
-      {locationStatus !== 'gps_active' && (
-        <section className="mx-auto mt-3 flex max-w-5xl flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
-          <span>📍 Enable device GPS or select your town for accurate distance:</span>
-          <button
-            type="button"
-            onClick={() => selectTown('Authoor')}
-            className={`rounded-lg border px-2.5 py-1 font-semibold transition ${
-              locationStatus === 'manual_selected' && coords?.lat === 8.6256
-                ? 'border-blue-400/50 bg-blue-500/20 text-blue-100'
-                : 'border-slate-600 bg-slate-900/70 text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            Authoor
-          </button>
-          <button
-            type="button"
-            onClick={() => selectTown('Thoothukudi')}
-            className={`rounded-lg border px-2.5 py-1 font-semibold transition ${
-              locationStatus === 'manual_selected' && coords?.lat === 8.7642
-                ? 'border-blue-400/50 bg-blue-500/20 text-blue-100'
-                : 'border-slate-600 bg-slate-900/70 text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            Thoothukudi
-          </button>
-          <button
-            type="button"
-            onClick={() => void retryGps()}
-            className="rounded-lg px-2 py-1 font-semibold text-emerald-300 underline-offset-2 hover:underline"
-          >
-            Enable GPS
-          </button>
-          {locationError && <span role="status" className="w-full text-amber-200/80">{locationError}</span>}
-        </section>
-      )}
-
-      <PushNotificationManager />
-
-      <div className="mx-auto max-w-5xl space-y-4 px-4 pb-24 pt-4 sm:space-y-6 sm:p-6 sm:pb-24 md:pb-6">
-        {isOutOfAreaGps && (
-          <p role="status" className="text-center text-xs text-slate-400">
-            Showing Thoothukudi &amp; Authoor Partner Deals
-          </p>
-        )}
+      {/* Main Body */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-8 py-6 space-y-6">
         {storageError && (
-          <p role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          <p role="alert" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
             {storageError}
           </p>
         )}
 
-        <nav
-          aria-label={language === 'ta' ? 'வகை வாரியாக சலுகைகளை வடிகட்டவும்' : 'Filter deals by category'}
-          className="filter-pill-row no-scrollbar flex min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain border-none px-1 py-2 outline-none scroll-smooth"
-        >
-          {DEAL_CATEGORIES.map((category) => (
-            <button
-              key={category}
-              type="button"
-              aria-pressed={selectedCategory === category}
-              onClick={() => setSelectedCategory(category)}
-              className={`no-underline shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-bold transition ${
-                selectedCategory === category
-                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
-                  : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              {translate(category)}
-            </button>
-          ))}
-        </nav>
+        {/* GPS Live Telemetry Pill */}
+        <div className="bg-[#0b1224] border border-blue-900/30 rounded-2xl p-3.5 sm:px-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-inner">
+          <div className="flex items-center gap-2.5">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${gpsActive ? "bg-emerald-400" : "bg-amber-400"}`} />
+              <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${gpsActive ? "bg-emerald-500" : "bg-amber-500"}`} />
+            </span>
+            <span className="text-slate-300 font-medium">
+              {coords ? (
+                <>
+                  <span className="text-emerald-400 font-semibold">GPS Active:</span> {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+                </>
+              ) : (
+                "Locating device position..."
+              )}
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-400 font-mono">
+            {coords ? "Live distance dynamically updates as you travel" : "Allow browser location for live transit ETA"}
+          </div>
+        </div>
 
-        <section className="flex min-w-0 flex-col gap-2.5 md:flex-row md:items-center">
-          <label className="relative min-w-0 flex-1">
-            <span className="sr-only">{translate('Search deals, products, or stores...')}</span>
-            <span aria-hidden="true" className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-slate-500">🔍</span>
+        {/* Search & Radius Filter */}
+        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between mb-6">
+          <div className="flex-1 relative">
+            <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 text-sm">🔍</span>
             <input
-              type="search"
+              type="text"
+              placeholder="Search deals, products, or stores..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder={translate('Search deals, products, or stores...')}
               className="w-full rounded-2xl border border-slate-800 bg-[#0d162a] py-3 pl-10 pr-4 text-xs text-white placeholder:text-slate-500 outline-none transition focus:border-blue-500"
             />
-          </label>
-          <div className="no-scrollbar flex max-w-full shrink-0 items-center gap-1 overflow-x-auto rounded-2xl border border-slate-800 bg-[#0d162a] p-1.5">
-            <span className="shrink-0 px-2 text-[11px] font-bold text-slate-400">{translate('Radius')}</span>
+          </div>
+
+          <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto bg-[#0d162a] border border-slate-800 p-1.5 rounded-2xl">
+            <span className="text-[11px] text-slate-400 font-bold px-2.5">Radius:</span>
             {[
               { label: 'All', value: null },
               { label: 'Within 2 km', value: 2 },
@@ -929,39 +916,113 @@ export default function StorefrontPage() {
                     : 'border-slate-800'
                 }`}
               >
-                {deal.image_url ? (
-                  <img
-                    src={deal.image_url}
-                    alt={`${businessName} deal`}
-                    className="aspect-video w-full rounded-t-2xl object-cover"
-                    loading="lazy"
-                  />
-                ) : (
-                  <div
-                    role="img"
-                    aria-label={`${businessName} image unavailable`}
-                    className="aspect-video w-full rounded-t-2xl bg-slate-800/70"
-                  />
-                )}
-                <div className="min-w-0 p-4 sm:p-5">
-                  {/* Badges */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                      {deal.location}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {storeOpen !== null && (
-                        <span className={`rounded border px-2 py-0.5 text-[10px] font-bold ${
-                          storeOpen
-                            ? 'border-emerald-700 bg-emerald-950/70 text-emerald-300'
-                            : 'border-slate-700 bg-slate-800 text-slate-400'
-                        }`}>
-                          {translate(storeOpen ? 'Open Now' : 'Closed')}
-                        </span>
-                      )}
-                      <span className="text-xs font-black px-2 py-0.5 rounded bg-emerald-950/80 text-emerald-400 border border-emerald-800">
-                        {discountText}
+                <div className="p-5">
+                  {/* Top Badge Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-300 border border-blue-500/20">
+                        {deal.location}
                       </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-1 rounded-md flex items-center gap-1 border ${
+                          storeStatus.status === "open"
+                            ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                            : storeStatus.status === "closing_soon"
+                            ? "bg-amber-500/10 text-amber-300 border-amber-500/30"
+                            : "bg-rose-500/10 text-rose-300 border-rose-500/30"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            storeStatus.status === "open"
+                              ? "bg-emerald-400 animate-pulse"
+                              : storeStatus.status === "closing_soon"
+                              ? "bg-amber-400"
+                              : "bg-rose-400"
+                          }`}
+                        />
+                        {storeStatus.text}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => toggleFavorite(deal.id)}
+                        className="w-8 h-8 rounded-full bg-slate-900 flex items-center justify-center text-sm border border-slate-700 hover:scale-110 transition"
+                        aria-label="Save store to favorites"
+                      >
+                        {isFav ? "❤️" : "🤍"}
+                      </button>
+                      <span className="text-xs font-black px-2.5 py-1 rounded-lg bg-rose-600 text-white shadow-lg shadow-rose-600/30">
+                        {deal.discount}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Store Title & Ratings */}
+                  <div className="flex items-start justify-between gap-2 pt-3">
+                    <div className="min-w-0 flex items-start gap-1.5">
+                      <h2 className="text-lg sm:text-xl font-black leading-tight text-white group-hover:text-blue-400 transition break-words">
+                        {deal.business}
+                      </h2>
+                      <span className="shrink-0 text-blue-400 text-xs pt-1" title="Verified Store">
+                        ✓
+                      </span>
+                    </div>
+                    <div className="shrink-0 flex items-center gap-1 bg-amber-400/10 border border-amber-400/20 px-2 py-0.5 rounded-md text-amber-300 text-xs font-bold">
+                      <span>★</span>
+                      <span>{deal.rating}</span>
+                      <span className="text-slate-500 text-[10px]">({deal.reviewsCount})</span>
+                    </div>
+                  </div>
+
+                  <p className="text-xs font-semibold text-blue-400 mt-1">{deal.category}</p>
+                  <p className="text-sm font-bold text-slate-200 mt-2">{deal.title}</p>
+                  <p className="text-xs text-slate-400 mt-1 line-clamp-2 leading-relaxed">{deal.address}</p>
+
+                  <div className="mt-2 text-[10px] font-semibold text-slate-500">
+                    {translate("Calculated Distance")}:{" "}
+                    {distance !== null ? `${distance.toFixed(2)} km away` : "Calculating..."}
+                  </div>
+                </div>
+
+                {/* Content */}
+                <div className="px-5 pb-5 flex-1 flex flex-col justify-between">
+                  <div>
+                    {/* Drive & Walk Time Pill */}
+                    <div className="p-3 bg-[#080d1a] border border-slate-800 rounded-2xl flex items-center justify-between text-xs">
+                      <div>
+                        <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 block">
+                          {translate("Estimated Transit")}
+                        </span>
+                        <span className="font-bold text-blue-400">{transit?.drive || "Acquiring GPS..."}</span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 block">Foot Walk</span>
+                        <span className="font-semibold text-slate-300">{transit?.walk || "--"}</span>
+                      </div>
+                    </div>
+
+                    {/* Pricing */}
+                    <div className="mt-4 flex items-baseline gap-2">
+                      <span className="text-2xl font-black text-white">₹{deal.price}</span>
+                      <span className="text-xs text-slate-500 line-through">₹{deal.originalPrice}</span>
+                      <span className="text-[11px] font-bold text-amber-400 ml-auto">{deal.vouchersCount} vouchers left</span>
+                    </div>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="mt-5 pt-4 border-t border-slate-800/80 flex flex-col gap-2">
+                    <div className="flex gap-2">
+                      <a
+                        href={`https://wa.me/${deal.phone}?text=${encodeURIComponent(
+                          `Vanakkam! I want to claim the ${deal.discount} offer for${deal.business} on Local Deals Hub.`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 text-center py-2.5 px-3 rounded-xl border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/60 text-emerald-300 text-xs font-bold transition flex items-center justify-center gap-1.5"
+                      >
+                        <span>💬</span> WhatsApp
+                      </a>
                       <button
                         type="button"
                         onClick={() => toggleFavorite(deal.id)}
@@ -973,7 +1034,7 @@ export default function StorefrontPage() {
                             : 'border-slate-700 bg-slate-800/80 text-slate-400 hover:text-rose-300'
                         }`}
                       >
-                        ♥
+                        {isClaimed ? "✓ Code Ready" : translate("Claim Voucher")}
                       </button>
                     </div>
                   </div>
@@ -1081,72 +1142,23 @@ export default function StorefrontPage() {
                       onClick={() => void recordDealMetric(deal, 'whatsapp_clicks')}
                       className="col-span-2 flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-2 py-2.5 text-center text-xs font-bold leading-snug text-emerald-300 transition hover:bg-emerald-900/60 active:scale-95"
                     >
-                      <span aria-hidden="true">💬</span> {translate('Claim on WhatsApp')}
-                    </a>
-                    )}
-                    {phoneDigits ? (
-                      <a
-                        href={`tel:${phoneDigits}`}
-                        aria-label={`${translate('Call Shop')} ${businessName}`}
-                        className="flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-950/40 px-2 py-2.5 text-center text-xs font-bold text-blue-200 transition hover:bg-blue-900/60 active:scale-95"
-                      >
-                        <Phone size={15} aria-hidden="true" />
-                        <span className="truncate">{translate('Call Shop')}</span>
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled
-                        className="flex min-w-0 cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2 py-2.5 text-center text-xs font-semibold text-slate-500"
-                      >
-                        <Phone size={15} aria-hidden="true" />
-                        <span className="truncate">{translate('Call Shop')}</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handleShareDeal(deal)}
-                      aria-label={`${translate('Share')} ${businessName} deal`}
-                      className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-2 py-2.5 text-xs font-bold text-slate-300 transition hover:bg-slate-700"
-                    >
-                      <Share2 size={15} aria-hidden="true" /> {translate('Share')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleClaim(deal)}
-                      disabled={claimingDealId === String(deal.id)}
-                      className="col-span-2 flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-600/20 px-2 py-2.5 text-center text-xs font-bold leading-snug text-indigo-200 transition hover:bg-indigo-600/30 disabled:cursor-wait disabled:opacity-60"
-                    >
-                      <Ticket size={15} aria-hidden="true" />
-                      {claimingDealId === String(deal.id)
-                        ? (language === 'ta' ? 'பெறுகிறது…' : 'Claiming…')
-                        : translate(voucherCode ? 'View QR Pass' : 'Claim Voucher')}
-                    </button>
-                  </div>
-
-                  <div className="mt-1 space-y-2">
-                    <p className="break-words text-[11px] leading-relaxed text-slate-400">
-                      <span className="font-semibold text-slate-300">{translate('Landmark')}:</span> {landmark}
-                    </p>
-                    <a
-                      href={getDirectionsUrl(deal)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => void recordDealMetric(deal, 'map_clicks')}
-                      className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2.5 text-center text-xs font-bold tracking-wide text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500"
-                    >
-                      <Compass size={15} aria-hidden="true" />
-                      <span>{translate('Get Directions')}</span>
-                      <span aria-hidden="true">→</span>
+                      <span>{translate("Open Exact Turn-by-Turn Navigation")}</span>
+                      <span>→</span>
                     </a>
                   </div>
                 </div>
               </article>
             );
           })}
-        </section>
+        </div>
+        {filteredDeals.length === 0 && (
+          <div className="rounded-2xl border border-slate-800 bg-[#0b1224] px-4 py-8 text-center text-sm font-semibold text-slate-400">
+            No matching deals found in this area
+          </div>
         )}
-      </div>
+      </main>
+
+      {/* Interactive Voucher Pop-up Modal */}
       {activeVoucher && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/85 p-4 pb-24 backdrop-blur-sm md:pb-4">
           <section
@@ -1166,22 +1178,34 @@ export default function StorefrontPage() {
             <p className="text-[11px] font-black uppercase tracking-[0.18em] text-emerald-700">
               {language === 'ta' ? 'வவுச்சர் தயார்' : 'Voucher ready'}
             </p>
-            <h2 id="voucher-dialog-title" className="mt-2 break-words pr-6 text-lg font-black">
-              {activeVoucher.deal.storeName || activeVoucher.deal.business}
-            </h2>
-            <p className="mt-1 break-words text-sm font-medium text-slate-600">{activeVoucher.deal.title}</p>
-            <span className="mt-3 inline-flex max-w-full rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-900">
-              {activeVoucher.deal.discountBadge || activeVoucher.deal.discount}
-            </span>
-            <div className="mx-auto mt-4 inline-flex max-w-full rounded-2xl border border-slate-200 bg-white p-2">
-              <QRCode
-                value={activeVoucher.code}
-                size={220}
-                bgColor="#ffffff"
-                fgColor="#000000"
-                level="H"
-                className="h-auto w-full max-w-[220px]"
-              />
+
+            <div className="flex items-center justify-center rounded-2xl bg-white p-3">
+              <QRCode value={activeVoucher.code} size={144} />
+            </div>
+
+            <div className="flex gap-2">
+              <a
+                href={`https://wa.me/${activeVoucher.deal.phone}?text=${encodeURIComponent(
+                  `Vanakkam! I claimed voucher ${activeVoucher.code} for ${activeVoucher.deal.discount} at${activeVoucher.deal.business}.`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition"
+              >
+                Send to WhatsApp
+              </a>
+              <a
+                href={`tel:${activeVoucher.deal.phone}`}
+                className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition"
+              >
+                {translate("Call Shop")}
+              </a>
+              <button
+                onClick={() => setActiveVoucher(null)}
+                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition"
+              >
+                Done
+              </button>
             </div>
             <p className="mt-3 break-all rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 font-mono text-xl font-black tracking-[0.12em] text-slate-950">
               {activeVoucher.code}
@@ -1199,17 +1223,63 @@ export default function StorefrontPage() {
           </section>
         </div>
       )}
+
       {showClaimedVouchers && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-          onClick={() => setShowClaimedVouchers(false)}
-        >
-          <section
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="claimed-vouchers-title"
-            className="w-full max-w-md rounded-3xl border border-slate-700 bg-[#0e1628] p-5 shadow-2xl"
-            onClick={(event) => event.stopPropagation()}
+            className="bg-[#0e1628] border border-blue-500/30 rounded-3xl p-5 sm:p-6 max-w-lg w-full max-h-[85vh] overflow-y-auto shadow-2xl relative"
+          >
+            <button
+              type="button"
+              onClick={() => setShowClaimedVouchers(false)}
+              aria-label="Close my deals"
+              className="absolute top-4 right-4 text-slate-400 hover:text-white text-lg font-bold"
+            >
+              ✕
+            </button>
+            <h3 id="claimed-vouchers-title" className="text-lg font-black text-white pr-8">
+              🎟️ My Deals
+            </h3>
+            <p className="text-xs text-slate-400 mt-1 mb-4">Your claimed vouchers are saved on this device.</p>
+            {claimedVouchers.length === 0 ? (
+              <div className="rounded-2xl border border-slate-800 bg-[#070b14] p-5 text-center text-sm text-slate-400">
+                You have no claimed vouchers yet. Claim a deal to save it here.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {claimedVouchers.map((voucher) => (
+                  <div
+                    key={voucher.dealId}
+                    className="rounded-2xl border border-slate-800 bg-[#090e1c] p-4 flex flex-col sm:flex-row items-center gap-4"
+                  >
+                    <div className="shrink-0 rounded-xl bg-white p-2">
+                      <QRCode value={voucher.code} size={104} />
+                    </div>
+                    <div className="min-w-0 flex-1 text-center sm:text-left">
+                      <p className="text-sm font-bold text-white">{voucher.shopName}</p>
+                      <p className="text-xs text-slate-400 mt-1">{voucher.dealTitle}</p>
+                      <p className="text-xs font-bold text-amber-400 mt-2">{voucher.discount}</p>
+                      <p className="text-sm font-mono font-black tracking-widest text-emerald-400 mt-1">
+                        {voucher.code}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Floating AI Assistant & Review Hub */}
+      <div className="fixed bottom-6 right-6 z-40">
+        {!isAiOpen && (
+          <button
+            onClick={() => setIsAiOpen(true)}
+            className="flex items-center gap-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs px-5 py-3.5 rounded-full shadow-2xl shadow-blue-600/40 hover:scale-105 active:scale-95 transition"
           >
             <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
               <h2 id="claimed-vouchers-title" className="font-bold text-white">My Claimed Vouchers</h2>
