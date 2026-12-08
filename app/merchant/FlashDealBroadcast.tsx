@@ -52,7 +52,7 @@ export default function FlashDealBroadcast({ deals }: FlashDealBroadcastProps) {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ deal_id: selectedDeal.id, message }),
+        body: JSON.stringify({ deal_id: String(selectedDeal.id), message }),
       });
       const responseBody: unknown = await response.json().catch(() => null);
       if (!response.ok) {

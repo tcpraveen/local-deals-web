@@ -74,6 +74,21 @@ body {
   animation: splash-enter 500ms ease-out both;
 }
 
+@keyframes counter-verified-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgb(110 231 183 / 70%), 0 20px 50px rgb(0 0 0 / 35%);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 12px rgb(110 231 183 / 0%), 0 20px 50px rgb(0 0 0 / 35%);
+    transform: scale(1.015);
+  }
+}
+
+.counter-verified-pulse {
+  animation: counter-verified-pulse 1.4s ease-in-out infinite;
+}
+
 .print-card {
   display: none;
 }

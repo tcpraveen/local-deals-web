@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { isSupabaseConfigured, supabase } from '@/lib/supabaseClient';
-import { Deal, isVerifiedActiveDeal, normalizeDeal, slugifyStoreName } from '@/lib/deals';
+import { Deal, isVerifiedActiveDeal, normalizeDeal, PUBLIC_DEAL_COLUMNS, slugifyStoreName } from '@/lib/deals';
 
 export default function StorePage() {
   const params = useParams<{ slug: string }>();
@@ -21,7 +21,7 @@ export default function StorePage() {
       try {
         const { data, error } = await supabase
           .from('deals')
-          .select('*')
+          .select(PUBLIC_DEAL_COLUMNS)
           .eq('is_verified_merchant', true)
           .order('created_at', { ascending: false });
         if (error) throw error;

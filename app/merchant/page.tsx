@@ -11,6 +11,7 @@ import {
   Deal,
   isDealActive,
   normalizeDeal,
+  MERCHANT_DEAL_COLUMNS,
   slugifyStoreName,
   VERIFIED_REAL_DEALS,
 } from '@/lib/deals';
@@ -74,6 +75,12 @@ function writeStoredCustomDeal(deal: Deal): void {
 function removeStoredCustomDeal(id: Deal['id']): void {
   const nextDeals = readStoredCustomDeals().filter((deal) => String(deal.id) !== String(id));
   localStorage.setItem(CUSTOM_DEALS_STORAGE_KEY, JSON.stringify(nextDeals));
+}
+
+function generateCounterPin(): string {
+  const randomValue = new Uint32Array(1);
+  globalThis.crypto.getRandomValues(randomValue);
+  return String(1000 + (randomValue[0] % 9000));
 }
 
 function mergeMerchantDeals(databaseDeals: Deal[], localDeals: Deal[]): Deal[] {
@@ -144,6 +151,7 @@ interface SiteFeedback {
 export default function MerchantPortal() {
   const [user, setUser] = useState<User | null>(null);
   const [myDeals, setMyDeals] = useState<Deal[]>([]);
+  const [counterPins, setCounterPins] = useState<Record<string, string>>({});
   const [customerReviews, setCustomerReviews] = useState<CustomerReview[]>([]);
   const [siteFeedback, setSiteFeedback] = useState<SiteFeedback[]>([]);
   const [insightsLoading, setInsightsLoading] = useState(false);
@@ -211,6 +219,7 @@ export default function MerchantPortal() {
     google_maps_url: '',
     landmark: '',
     terms: '',
+    counter_pin: '',
   });
 
   useEffect(() => {
@@ -230,6 +239,7 @@ export default function MerchantPortal() {
       if (session?.user) fetchMyDeals(session.user.id);
       else {
         setMyDeals([]);
+        setCounterPins({});
         setCustomerReviews([]);
         setSiteFeedback([]);
         setVoucherClaimCount(0);
@@ -375,7 +385,7 @@ export default function MerchantPortal() {
       const { data, error } = await withTimeout(
         supabase
           .from('deals')
-          .select('*')
+          .select(MERCHANT_DEAL_COLUMNS)
           .eq('user_id', userId)
           .order('created_at', { ascending: false }),
         3000
@@ -392,6 +402,35 @@ export default function MerchantPortal() {
       );
       const activeDeals = databaseDeals.length > 0 ? databaseDeals : VERIFIED_REAL_DEALS;
       setMyDeals(mergeMerchantDeals(activeDeals, localDeals));
+      try {
+        const { data: pinData, error: pinError } = await withTimeout(
+          supabase.rpc('get_merchant_counter_pins'),
+          4000
+        );
+        if (pinError) throw pinError;
+        if (!Array.isArray(pinData)) {
+          throw new Error('The counter PIN service returned an invalid response.');
+        }
+        const nextPins: Record<string, string> = {};
+        pinData.forEach((entry: unknown) => {
+          if (
+            typeof entry === 'object' &&
+            entry !== null &&
+            'deal_id' in entry &&
+            typeof entry.deal_id === 'string' &&
+            'counter_pin' in entry &&
+            typeof entry.counter_pin === 'string' &&
+            /^\d{4}$/.test(entry.counter_pin)
+          ) {
+            nextPins[String(entry.deal_id)] = entry.counter_pin;
+          }
+        });
+        setCounterPins(nextPins);
+      } catch (error: unknown) {
+        console.error('Unable to fetch merchant counter PINs:', getErrorMessage(error));
+        setSaveNotice(`Unable to load counter PINs: ${getErrorMessage(error)}`);
+        setCounterPins({});
+      }
       try {
         const { data: claimCount, error: claimCountError } = await withTimeout(
           supabase.rpc('get_merchant_claim_count'),
@@ -410,6 +449,7 @@ export default function MerchantPortal() {
     } catch (err: unknown) {
       console.error('Error fetching merchant deals:', getErrorMessage(err));
       setMyDeals(localDeals);
+      setCounterPins({});
     } finally {
       setLoading(false);
     }
@@ -565,6 +605,17 @@ export default function MerchantPortal() {
 
   const handleSignOut = async () => {
     await supabase.auth.signOut();
+  };
+
+  const copyStorefrontLink = async (deal: Deal) => {
+    const url = `${window.location.origin}/shop/${slugifyStoreName(deal.business)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setSaveNotice(`Storefront link copied for ${deal.business}.`);
+    } catch (error: unknown) {
+      console.error('Unable to copy the merchant storefront link:', getErrorMessage(error));
+      setSaveNotice(`Unable to copy storefront link: ${getErrorMessage(error)}`);
+    }
   };
 
   const handlePhoneBlur = () => {
@@ -763,6 +814,18 @@ export default function MerchantPortal() {
       alert('Paste a Google Maps link containing coordinates or detect your shop location before saving.');
       return;
     }
+    const matchingStorePin = myDeals.find(
+      (deal) => deal.business.trim().toLocaleLowerCase() === formData.business?.trim().toLocaleLowerCase()
+    );
+    const counterPin =
+      formData.counter_pin ||
+      counterPins[String(editingDealId)] ||
+      (matchingStorePin ? counterPins[String(matchingStorePin.id)] : undefined) ||
+      generateCounterPin();
+    if (!/^\d{4}$/.test(counterPin)) {
+      alert('Counter PIN must contain exactly four digits.');
+      return;
+    }
 
     setSubmitting(true);
     const cleanPhone = (formData.phone || '').replace(/[^0-9]/g, '');
@@ -786,6 +849,7 @@ export default function MerchantPortal() {
       google_maps_url: formData.google_maps_url || '',
       landmark: formData.landmark || '',
       terms: formData.terms?.trim() || null,
+      counter_pin: counterPin,
       lat: formData.lat,
       lng: formData.lng,
       image: formData.image || null,
@@ -815,6 +879,7 @@ export default function MerchantPortal() {
     const optimisticId = typeof editingDealId === 'string' ? editingDealId : `local-${Date.now()}`;
     const optimisticDeal = normalizeDeal({
       ...payload,
+      counter_pin: undefined,
       id: optimisticId,
       is_active: true,
       is_verified_merchant: true,
@@ -844,7 +909,7 @@ export default function MerchantPortal() {
     );
 
     void withTimeout(
-      supabase.from('deals').insert([payload]).select('*').single(),
+      supabase.from('deals').insert([payload]).select(MERCHANT_DEAL_COLUMNS).single(),
       3000
     )
       .then(({ data, error }) => {
@@ -857,6 +922,7 @@ export default function MerchantPortal() {
             [syncedDeal]
           )
         );
+        void fetchMyDeals(user.id);
         try {
           if (String(optimisticId) !== String(syncedDeal.id)) {
             removeStoredCustomDeal(optimisticId);
@@ -894,7 +960,7 @@ export default function MerchantPortal() {
 
   const openEdit = (deal: Deal) => {
     setEditingDealId(deal.id);
-    setFormData({ ...deal });
+    setFormData({ ...deal, counter_pin: counterPins[String(deal.id)] || '' });
     setLocationCoordinatesLocked(
       typeof deal.lat === 'number' && typeof deal.lng === 'number'
     );
@@ -936,7 +1002,7 @@ export default function MerchantPortal() {
   const printStore = myDeals[0]?.business || '';
   const printStoreUrl = typeof window === 'undefined'
     ? '/'
-    : `${window.location.origin}/store/${myDeals[0] ? myDeals[0].business.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : ''}`;
+    : `${window.location.origin}/shop/${myDeals[0] ? slugifyStoreName(myDeals[0].business) : ''}`;
 
   if (!user) {
     return (
@@ -1115,12 +1181,24 @@ export default function MerchantPortal() {
               <span>Open In-Store Voucher Scanner</span>
             </button>
 
-            <button
-              onClick={() => window.print()}
-              className="bg-zinc-900 hover:bg-zinc-800 text-zinc-100 font-medium text-xs sm:text-sm px-3 sm:px-3.5 py-2 rounded-xl transition border border-zinc-800"
-            >
-              🖨️ Download/Print Counter QR Card
-            </button>
+            <div className="flex min-w-0 items-center gap-2">
+              <button
+                onClick={() => window.print()}
+                className="min-w-0 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-800 sm:px-3.5 sm:text-sm rounded-xl border border-zinc-800"
+              >
+                🖨️ Download/Print Counter QR Card
+              </button>
+              {myDeals[0] && (
+                <div className="shrink-0 rounded-xl border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-1.5 text-center">
+                  <span className="block text-[9px] font-bold uppercase tracking-wider text-emerald-200">
+                    {printStore} PIN
+                  </span>
+                  <span className="font-mono text-lg font-black tracking-[0.25em] text-emerald-300">
+                    {counterPins[String(myDeals[0].id)] || '----'}
+                  </span>
+                </div>
+              )}
+            </div>
 
             <button
               onClick={() => {
@@ -1151,6 +1229,7 @@ export default function MerchantPortal() {
                   google_maps_url: '',
                   landmark: '',
                   terms: '',
+                  counter_pin: generateCounterPin(),
                 });
                 setIsModalOpen(true);
               }}
@@ -1450,6 +1529,19 @@ export default function MerchantPortal() {
                       </div>
                     </div>
 
+                    <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-3 py-2">
+                      <span className="min-w-0 text-[10px] font-semibold text-emerald-200">
+                        Counter PIN <span className="ml-1 font-mono text-base font-black tracking-[0.2em]">{counterPins[String(deal.id)] || '----'}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void copyStorefrontLink(deal)}
+                        className="shrink-0 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1.5 text-[10px] font-bold text-blue-200 transition hover:bg-blue-500/20"
+                      >
+                        Copy Storefront Link
+                      </button>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/60">
                       <button
                         onClick={() => setQrDeal(deal)}
@@ -1507,6 +1599,9 @@ export default function MerchantPortal() {
                           <div>
                             <div className="font-bold text-white truncate max-w-xs">{deal.title}</div>
                             <div className="text-[11px] text-slate-400">{deal.business}</div>
+                            <div className="mt-1 font-mono text-[10px] font-bold tracking-wider text-emerald-300">
+                              Counter PIN: {counterPins[String(deal.id)] || '----'}
+                            </div>
                           </div>
                         </td>
                         <td className="py-3 text-slate-300">{deal.category}</td>
@@ -1518,6 +1613,13 @@ export default function MerchantPortal() {
                         </td>
                         <td className="py-3 text-slate-300">💬 {deal.inquiries_count || 0}</td>
                         <td className="py-3 text-right space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => void copyStorefrontLink(deal)}
+                            className="px-2.5 py-1 bg-blue-500/10 hover:bg-blue-500/20 text-blue-200 rounded-lg text-xs transition"
+                          >
+                            Copy Storefront Link
+                          </button>
                           <button
                             onClick={() => setQrDeal(deal)}
                             className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs transition"
@@ -1659,7 +1761,7 @@ export default function MerchantPortal() {
                 </p>
                 <div className="mt-auto rounded-2xl bg-white p-2.5 shadow-xl">
                   <QRCode
-                    value={`${typeof window === 'undefined' ? '' : window.location.origin}/store/${slugifyStoreName(posterDeal.business)}`}
+                    value={`${typeof window === 'undefined' ? '' : window.location.origin}/shop/${slugifyStoreName(posterDeal.business)}`}
                     size={132}
                   />
                 </div>
@@ -2138,6 +2240,31 @@ export default function MerchantPortal() {
                     }
                     className="w-full rounded-lg border border-slate-800 bg-[#080d16] p-2.5 text-white focus:border-blue-500 focus:outline-none"
                   />
+                </div>
+
+                <div>
+                  <label htmlFor="deal-counter-pin" className="mb-1 block text-slate-400">
+                    4-Digit Counter PIN
+                  </label>
+                  <input
+                    id="deal-counter-pin"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{4}"
+                    maxLength={4}
+                    required
+                    value={formData.counter_pin || ''}
+                    onChange={(event) =>
+                      setFormData((previous) => ({
+                        ...previous,
+                        counter_pin: event.target.value.replace(/\D/g, '').slice(0, 4),
+                      }))
+                    }
+                    className="w-full rounded-lg border border-emerald-500/40 bg-[#080d16] p-2.5 font-mono text-lg font-black tracking-[0.3em] text-emerald-300 focus:border-emerald-400 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Enter this PIN at the billing counter to verify voucher redemptions.
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

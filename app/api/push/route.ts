@@ -74,8 +74,8 @@ export async function POST(request: Request) {
       candidate.is_verified_merchant === true
   );
   if (
-    !(typeof dealId === 'string' && /^\d{1,20}$/.test(dealId)) &&
-    !(typeof dealId === 'number' && Number.isSafeInteger(dealId) && dealId > 0) &&
+    !(typeof dealId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(dealId)) &&
     !demoDeal
   ) {
     return Response.json({ error: 'Select a valid offer.' }, { status: 400 });
